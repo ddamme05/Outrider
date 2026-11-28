@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from outrider.api.webhooks.router import _build_seed_pr_context
 from outrider.api.webhooks.schemas import (
     InstallationEventPayload,
     InstallationRepositoriesEventPayload,
@@ -53,6 +54,15 @@ def test_valid_payload_parses() -> None:
     assert payload.repository.id == 999
     assert payload.installation.id == 12345
     assert payload.pull_request.draft is False
+
+
+@pytest.mark.parametrize("file_count", [None, 0, 31])
+def test_webhook_changed_file_count_reaches_intake(file_count: int | None) -> None:
+    raw = _valid_payload()
+    if file_count is not None:
+        raw["pull_request"]["changed_files"] = file_count
+    context = _build_seed_pr_context(PullRequestEventPayload.model_validate(raw))
+    assert context.webhook_file_count == file_count
 
 
 def test_missing_draft_rejected() -> None:

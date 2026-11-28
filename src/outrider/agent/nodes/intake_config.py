@@ -2,8 +2,8 @@
 
 OUTRIDER_INTAKE_MAX_LINES and OUTRIDER_INTAKE_MAX_FILES default to 1000 changed
 lines and 30 files. Startup passes them into intake
-(nodes-receive-deps-via-closure). The file limit cannot exceed 99 because intake
-requests one extra entry to detect overflow within GitHub's 100-item page.
+(nodes-receive-deps-via-closure). The supported file limit is 99. GitHub's first
+comparison page includes up to 300 changed files, enough to detect overflow.
 
 See docs/spec.md §6.10.
 """

@@ -44,7 +44,7 @@ def test_rejects_nonpositive(monkeypatch: pytest.MonkeyPatch, bad: str) -> None:
 
 
 def test_rejects_max_files_over_99(monkeypatch: pytest.MonkeyPatch) -> None:
-    # per_page = max_files + 1 must stay <= GitHub's 100 cap; >99 needs pagination.
+    # The operator-facing maximum is 99 files.
     monkeypatch.setenv("OUTRIDER_INTAKE_MAX_FILES", "100")
     with pytest.raises(ValidationError):
         IntakeConfig()

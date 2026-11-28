@@ -651,6 +651,7 @@ def _build_seed_pr_context(payload: PullRequestEventPayload) -> Any:
         author=payload.pull_request.user.login,
         total_additions=payload.pull_request.additions,
         total_deletions=payload.pull_request.deletions,
+        webhook_file_count=payload.pull_request.changed_files,
         changed_files=(),
     )
 

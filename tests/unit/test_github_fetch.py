@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import base64
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
 from outrider.coordinates.errors import CoordinateError
-from outrider.github.fetch import fetch_file_content_at, list_pr_files
+from outrider.github.fetch import compare_review_files, fetch_file_content_at, list_pr_files
 
 # ---- Stub githubkit response objects --------------------------------------
 
@@ -110,6 +112,38 @@ async def test_list_pr_files_empty() -> None:
     gh = _StubGitHub(files_response=[])
     result = await list_pr_files(gh, owner="acme", repo="widgets", pull_number=99)  # type: ignore[arg-type]
     assert result == []
+
+
+@pytest.mark.parametrize(
+    ("files", "merge_base", "message"),
+    [(None, "abc", "file list"), ([], "", "merge base SHA")],
+)
+async def test_incomplete_comparison_fails_instead_of_reviewing_an_empty_diff(
+    files, merge_base, message
+) -> None:
+    response = _StubResponse(
+        SimpleNamespace(files=files, merge_base_commit=SimpleNamespace(sha=merge_base))
+    )
+    repos = SimpleNamespace(async_compare_commits=AsyncMock(return_value=response))
+    gh = SimpleNamespace(rest=SimpleNamespace(repos=repos))
+    with pytest.raises(ValueError, match=message):
+        await compare_review_files(
+            gh, owner="acme", repo="widgets", base_sha="base", head_sha="head"
+        )
+
+
+async def test_empty_pinned_comparison_is_a_valid_diff() -> None:
+    response = _StubResponse(
+        SimpleNamespace(files=[], merge_base_commit=SimpleNamespace(sha="common"))
+    )
+    repos = SimpleNamespace(async_compare_commits=AsyncMock(return_value=response))
+    gh = SimpleNamespace(rest=SimpleNamespace(repos=repos))
+    assert await compare_review_files(
+        gh, owner="acme", repo="widgets", base_sha="base", head_sha="head"
+    ) == ("common", [])
+    repos.async_compare_commits.assert_awaited_once_with(
+        "acme", "widgets", "base...head", page=1, per_page=1
+    )
 
 
 # ---- fetch_file_content_at: path validation -------------------------------

@@ -677,6 +677,18 @@
             "title": "Base Sha",
             "type": "string"
           },
+          "diff_base_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Diff Base Sha"
+          },
           "head_sha": {
             "title": "Head Sha",
             "type": "string"
@@ -701,6 +713,19 @@
             "minimum": 0,
             "title": "Total Deletions",
             "type": "integer"
+          },
+          "webhook_file_count": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Webhook File Count"
           }
         },
         "required": [

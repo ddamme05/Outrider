@@ -373,6 +373,18 @@ async def test_github_double_serves_file_list() -> None:
     assert metas[0].previous_filename is None
 
 
+async def test_github_double_compares_only_the_fixture_commits() -> None:
+    repos = (await _github_factory_for(_fixture())(_INSTALLATION_ID)).rest.repos
+    expected = f"{_BASE_SHA}...{_HEAD_SHA}"
+    result = await repos.async_compare_commits("acme", "widget", expected, page=1, per_page=1)
+    assert result.parsed_data.merge_base_commit.sha == _BASE_SHA
+    assert [item.filename for item in result.parsed_data.files] == ["app/views.py"]
+    with pytest.raises(ValueError, match="unexpected fixture comparison"):
+        await repos.async_compare_commits(
+            "acme", "widget", f"{_HEAD_SHA}...{_BASE_SHA}", page=1, per_page=1
+        )
+
+
 async def test_github_content_base64_wrapped_survives_intake_decode() -> None:
     repos = (await _github_factory_for(_fixture())(_INSTALLATION_ID)).rest.repos
     resp = await repos.async_get_content("acme", "widget", "app/views.py", ref=_HEAD_SHA)

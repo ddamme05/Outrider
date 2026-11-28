@@ -331,7 +331,7 @@ def prepare_candidate_check(
     base_sources: dict[str, str] = {}
     change_context: dict[str, object] = {
         "availability": "not_changed_file",
-        "base_sha": state.pr_context.base_sha,
+        "base_sha": state.pr_context.source_base_sha,
         "head_sha": state.pr_context.head_sha,
     }
     if changed_file is not None:

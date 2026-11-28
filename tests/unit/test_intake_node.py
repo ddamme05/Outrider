@@ -12,6 +12,7 @@ import base64
 import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 from uuid import uuid4
@@ -90,9 +91,24 @@ class _StubResponse:
 class _StubReposAPI:
     """Returns a mapping of (path, ref) → bytes; missing entries → empty."""
 
-    def __init__(self, content_by_key: dict[tuple[str, str], bytes]) -> None:
+    def __init__(
+        self, content_by_key: dict[tuple[str, str], bytes], files: list[_StubFileMeta]
+    ) -> None:
+        self.files = files
+        self.merge_base_sha = "b" * 40
         self._content_by_key = content_by_key
         self.calls: list[tuple[str, str, str, str]] = []
+
+    async def async_compare_commits(
+        self, owner: str, repo: str, basehead: str, *, page: int, per_page: int
+    ) -> _StubResponse:
+        assert basehead == "b" * 40 + "..." + "h" * 40
+        assert (page, per_page) == (1, 1)
+        return _StubResponse(
+            SimpleNamespace(
+                merge_base_commit=SimpleNamespace(sha=self.merge_base_sha), files=self.files
+            )
+        )
 
     async def async_get_content(
         self, owner: str, repo: str, path: str, *, ref: str
@@ -123,12 +139,6 @@ class _StubPullsAPI:
         return _StubResponse(parsed_data=self._files)
 
 
-class _StubRestAPI:
-    def __init__(self, *, repos: _StubReposAPI, pulls: _StubPullsAPI) -> None:
-        self.repos = repos
-        self.pulls = pulls
-
-
 class _StubGitHub:
     def __init__(
         self,
@@ -136,10 +146,7 @@ class _StubGitHub:
         files_metadata: list[_StubFileMeta],
         content_by_key: dict[tuple[str, str], bytes],
     ) -> None:
-        self.rest = _StubRestAPI(
-            repos=_StubReposAPI(content_by_key),
-            pulls=_StubPullsAPI(files_metadata),
-        )
+        self.rest = SimpleNamespace(repos=_StubReposAPI(content_by_key, files_metadata))
 
 
 _EXPECTED_INSTALLATION_ID = 12345  # matches `_build_state()` PRContext
@@ -460,6 +467,77 @@ async def test_happy_path_returns_command_to_triage() -> None:
     assert session_factory.call_count == 1
 
 
+@pytest.mark.asyncio
+async def test_queued_review_uses_its_own_patch_after_another_push() -> None:
+    state = _build_state()
+    path = "src/example.py"
+    queued_patch = "@@ -1 +1 @@\n-old\n+queued\n"
+    later_patch = "@@ -1 +1 @@\n-old\n+later\n"
+    queued = _StubFileMeta(path, "modified", 1, 1, queued_patch)
+    later = _StubFileMeta(path, "modified", 1, 1, later_patch)
+    gh = _StubGitHub(
+        files_metadata=[queued],
+        content_by_key={
+            (path, state.pr_context.base_sha): b"old\n",
+            (path, state.pr_context.head_sha): b"queued\n",
+        },
+    )
+    gh.rest.pulls = _StubPullsAPI([later])
+
+    result = await intake(
+        state,
+        github_factory=_stub_github_factory(gh),
+        installation_authorizer=_stub_authorizer(),
+        db_factory=_StubSessionFactoryV2(),  # type: ignore[arg-type]
+        phase_event_sink=_RecordingPhaseEventSink(),
+        file_examination_sink=_RecordingFileExaminationSink(),
+    )
+
+    (changed,) = result.update["pr_context"].changed_files
+    assert changed.patch == queued_patch
+    assert changed.content_head == "queued\n"
+    assert gh.rest.pulls.calls == []
+
+
+@pytest.mark.asyncio
+async def test_diverged_base_uses_the_diff_parent_for_removed_and_renamed_files() -> None:
+    state = _build_state()
+    parent = "c" * 40
+    base_tip = state.pr_context.base_sha
+    head = state.pr_context.head_sha
+    files = [
+        _StubFileMeta("gone.py", "removed", 0, 1, "@@ -1 +0,0 @@\n-deleted\n"),
+        _StubFileMeta("new.py", "renamed", 1, 1, "@@ -1 +1 @@\n-before\n+after\n", "old.py"),
+    ]
+    gh = _StubGitHub(
+        files_metadata=files,
+        content_by_key={
+            ("gone.py", parent): b"deleted\n",
+            ("gone.py", base_tip): b"base tip\n",
+            ("old.py", parent): b"before\n",
+            ("old.py", base_tip): b"base tip\n",
+            ("new.py", head): b"after\n",
+        },
+    )
+    gh.rest.pulls = _StubPullsAPI(files)
+    gh.rest.repos.merge_base_sha = parent
+    result = await intake(
+        state,
+        github_factory=_stub_github_factory(gh),
+        installation_authorizer=_stub_authorizer(),
+        db_factory=_StubSessionFactoryV2(),  # type: ignore[arg-type]
+        phase_event_sink=_RecordingPhaseEventSink(),
+        file_examination_sink=_RecordingFileExaminationSink(),
+    )
+    context = result.update["pr_context"]
+    removed, renamed = context.changed_files
+    assert removed.content_base == "deleted\n"
+    assert renamed.content_base == "before\n"
+    assert renamed.content_head == "after\n"
+    assert context.base_sha == base_tip
+    assert PRContext.model_validate_json(context.model_dump_json()).source_base_sha == parent
+
+
 # ===========================================================================
 # Size-gate skip
 # ===========================================================================
@@ -501,6 +579,25 @@ async def test_size_gate_lines_skips_to_end_without_per_file_events() -> None:
 
     # Two DB opens: the #065 identity SELECT + the status='skipped' write.
     assert session_factory.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_webhook_file_count_can_skip_before_fetching_metadata() -> None:
+    state = _build_state()
+    state = state.model_copy(
+        update={"pr_context": state.pr_context.model_copy(update={"webhook_file_count": 31})}
+    )
+    sessions = _StubSessionFactoryV2()
+    result = await intake(
+        state,
+        github_factory=_never_called_github_factory(),
+        installation_authorizer=_stub_authorizer(),
+        db_factory=sessions,  # type: ignore[arg-type]
+        phase_event_sink=_RecordingPhaseEventSink(),
+        file_examination_sink=_RecordingFileExaminationSink(),
+    )
+    assert result.goto == END
+    assert _status_updates(sessions) == ["skipped"]
 
 
 @pytest.mark.asyncio
@@ -1222,19 +1319,16 @@ async def test_binary_blob_does_not_consume_budget_before_text(
 # ===========================================================================
 
 
-class _FailingPulls:
-    """async_list_files always raises."""
+class _FailingRepos:
+    """async_compare_commits always raises."""
 
-    async def async_list_files(self, *args: Any, **kwargs: Any) -> Any:
+    async def async_compare_commits(self, *args: Any, **kwargs: Any) -> Any:
         raise RuntimeError("simulated GitHub failure")
 
 
 class _FailingGitHub:
     def __init__(self) -> None:
-        self.rest = _StubRestAPI(
-            repos=_StubReposAPI({}),
-            pulls=_FailingPulls(),  # type: ignore[arg-type]
-        )
+        self.rest = SimpleNamespace(repos=_FailingRepos())
 
 
 @pytest.mark.asyncio
@@ -1448,13 +1542,10 @@ async def test_intake_phase2_failure_unwraps_taskgroup_exception() -> None:
     # mid-fan-out. The stub Repos API raises on the second file by
     # synthesizing an exception in `async_get_content`.
 
-    class _BoomReposAPI:
+    class _BoomReposAPI(_StubReposAPI):
         """Returns valid content for `ok.py`, raises a specific
         RuntimeError for `boom.py`. Mimics a real per-file fetch failure
         (e.g., a transient githubkit HTTPStatusError on one path)."""
-
-        def __init__(self) -> None:
-            self.calls: list[str] = []
 
         async def async_get_content(
             self,
@@ -1464,7 +1555,7 @@ async def test_intake_phase2_failure_unwraps_taskgroup_exception() -> None:
             *,
             ref: str,  # noqa: ARG002
         ) -> Any:
-            self.calls.append(path)
+            self.calls.append((owner, repo, path, ref))
             if path == "boom.py":
                 msg = "simulated per-file fetch failure"
                 raise RuntimeError(msg)
@@ -1477,10 +1568,7 @@ async def test_intake_phase2_failure_unwraps_taskgroup_exception() -> None:
             )
 
     boom_gh = _StubGitHub(files_metadata=files, content_by_key={})
-    boom_gh.rest = _StubRestAPI(  # type: ignore[assignment]
-        repos=_BoomReposAPI(),  # type: ignore[arg-type]
-        pulls=_StubPullsAPI(files),
-    )
+    boom_gh.rest.repos = _BoomReposAPI({}, files)
 
     phase_sink = _RecordingPhaseEventSink()
     file_sink = _RecordingFileExaminationSink()
@@ -1923,22 +2011,19 @@ async def test_gate_skipped_then_authorized_reentry_does_not_resurrect() -> None
 # ---------------------------------------------------------------------------
 
 
-class _RaisingPulls:
-    """async_list_files raises the exact exception instance it was given."""
+class _RaisingRepos:
+    """async_compare_commits raises the exact exception instance it was given."""
 
     def __init__(self, exc: BaseException) -> None:
         self._exc = exc
 
-    async def async_list_files(self, *_args: Any, **_kwargs: Any) -> Any:
+    async def async_compare_commits(self, *_args: Any, **_kwargs: Any) -> Any:
         raise self._exc
 
 
 class _RaisingGitHub:
     def __init__(self, exc: BaseException) -> None:
-        self.rest = _StubRestAPI(
-            repos=_StubReposAPI({}),
-            pulls=_RaisingPulls(exc),  # type: ignore[arg-type]
-        )
+        self.rest = SimpleNamespace(repos=_RaisingRepos(exc))
 
 
 def _status_updates(session_factory: _StubSessionFactoryV2) -> list[str]:
@@ -1957,19 +2042,16 @@ def _statement_kinds(session_factory: _StubSessionFactoryV2) -> list[str]:
     ]
 
 
-class _CancellingPulls:
+class _CancellingRepos:
     """Phase-1 file list that raises CancelledError instead of a normal error."""
 
-    async def async_list_files(self, *_args: Any, **_kwargs: Any) -> Any:
+    async def async_compare_commits(self, *_args: Any, **_kwargs: Any) -> Any:
         raise asyncio.CancelledError
 
 
 class _CancellingGitHub:
     def __init__(self) -> None:
-        self.rest = _StubRestAPI(
-            repos=_StubReposAPI({}),
-            pulls=_CancellingPulls(),  # type: ignore[arg-type]
-        )
+        self.rest = SimpleNamespace(repos=_CancellingRepos())
 
 
 class _BlockingPhaseEventSink:

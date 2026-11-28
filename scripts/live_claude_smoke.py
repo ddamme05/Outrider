@@ -204,7 +204,7 @@ class _StubNotFoundError(Exception):
 def _make_scenario_github_factory(scenario: _Scenario) -> Callable[[int], Awaitable[object]]:
     """Stub GitHub serving `scenario`'s files via the real intake fetch path.
 
-    `async_list_files` returns one meta per file (wire-faithful: `previous_filename`
+    `async_compare_commits` returns one meta per file (wire-faithful: `previous_filename`
     and `patch` use the empty-string sentinel GitHubKit emits for the
     non-applicable case, which intake collapses to None via `or None`).
     `async_get_content` serves base/head content keyed on (path, ref) — head at
@@ -238,7 +238,29 @@ def _make_scenario_github_factory(scenario: _Scenario) -> Callable[[int], Awaita
     class _Resp:
         parsed_data: object
 
+    @dataclass
+    class _Commit:
+        sha: str
+
+    @dataclass
+    class _Comparison:
+        merge_base_commit: _Commit
+        files: list[_Meta]
+
     class _Repos:
+        async def async_compare_commits(
+            self, owner: str, repo: str, basehead: str, *, page: int, per_page: int
+        ) -> _Resp:
+            if basehead != f"{_BASE_SHA}...{scenario.head_sha}" or (page, per_page) != (1, 1):
+                raise ValueError(f"unexpected smoke comparison {basehead!r} or pagination")
+            files = [
+                _Meta(
+                    f.path, f.status, f.additions, f.deletions, f.patch or "", f.previous_path or ""
+                )
+                for f in scenario.files
+            ]
+            return _Resp(_Comparison(_Commit(_BASE_SHA), files))
+
         async def async_get_content(self, owner: str, repo: str, path: str, *, ref: str) -> _Resp:
             text_content = content_by_path_ref.get((path, ref))
             if text_content is None:
@@ -255,28 +277,9 @@ def _make_scenario_github_factory(scenario: _Scenario) -> Callable[[int], Awaita
                 )
             )
 
-    class _Pulls:
-        async def async_list_files(
-            self, owner: str, repo: str, pull_number: int, **kwargs: object
-        ) -> _Resp:
-            return _Resp(
-                [
-                    _Meta(
-                        filename=f.path,
-                        status=f.status,
-                        additions=f.additions,
-                        deletions=f.deletions,
-                        patch=f.patch if f.patch is not None else "",
-                        previous_filename=f.previous_path or "",
-                    )
-                    for f in scenario.files
-                ]
-            )
-
     class _Rest:
         def __init__(self) -> None:
             self.repos = _Repos()
-            self.pulls = _Pulls()
 
     class _GitHub:
         def __init__(self) -> None:

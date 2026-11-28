@@ -10,6 +10,7 @@ import json
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Protocol
 from uuid import uuid4
 
@@ -175,28 +176,28 @@ class _StubReposAPI:
             )
         )
 
-
-class _StubPullsAPI:
-    async def async_list_files(
-        self, owner: str, repo: str, pull_number: int, **kwargs: Any
+    async def async_compare_commits(
+        self, owner: str, repo: str, basehead: str, *, page: int, per_page: int
     ) -> _StubResponse:
+        assert basehead == "a" * 40 + "..." + "b" * 40
+        assert (page, per_page) == (1, 1)
+        files = [
+            _StubFileMeta(
+                filename=_DEEP_FILE_PATH,
+                status="modified",
+                additions=1,
+                deletions=1,
+                patch=_DEEP_FILE_PATCH,
+            )
+        ]
         return _StubResponse(
-            parsed_data=[
-                _StubFileMeta(
-                    filename=_DEEP_FILE_PATH,
-                    status="modified",
-                    additions=1,
-                    deletions=1,
-                    patch=_DEEP_FILE_PATCH,
-                )
-            ]
+            SimpleNamespace(merge_base_commit=SimpleNamespace(sha="a" * 40), files=files)
         )
 
 
 class _StubRestAPI:
     def __init__(self) -> None:
         self.repos = _StubReposAPI()
-        self.pulls = _StubPullsAPI()
 
 
 class _StubGitHub:
