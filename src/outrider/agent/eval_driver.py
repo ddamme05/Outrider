@@ -749,7 +749,12 @@ def _github_factory_for(fixture: EvalFixture) -> Any:
     for path, repo_content in fixture.repository_contents_head.items():
         content[(validate_diff_path(path), fixture.head_sha)] = repo_content
     client = _FixtureGitHubClient(
-        _FixtureRestAPI(_FixtureReposAPI(content), _FixturePullsAPI(metas))
+        _FixtureRestAPI(
+            _FixtureReposAPI(
+                content, base_sha=fixture.base_sha, head_sha=fixture.head_sha, metas=metas
+            ),
+            _FixturePullsAPI(metas),
+        )
     )
 
     async def factory(installation_id: int) -> Any:

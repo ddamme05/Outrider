@@ -11,6 +11,7 @@ import asyncio
 import base64
 import json
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
@@ -196,27 +197,27 @@ class _MultiFileGitHub:
                 )
             )
 
-    class _Pulls:
-        async def async_list_files(
-            self, owner: str, repo: str, pull_number: int, **kwargs: Any
+        async def async_compare_commits(
+            self, owner: str, repo: str, basehead: str, *, page: int, per_page: int
         ) -> _StubResponse:
+            assert basehead == "a" * 40 + "..." + "b" * 40
+            assert (page, per_page) == (1, 1)
+            files = [
+                _StubFileMeta(
+                    filename=path,
+                    status="added",
+                    additions=2,
+                    deletions=0,
+                    patch=_PATCH_TEMPLATE.format(path=path),
+                )
+                for path in _PATHS
+            ]
             return _StubResponse(
-                parsed_data=[
-                    _StubFileMeta(
-                        filename=path,
-                        status="added",
-                        additions=2,
-                        deletions=0,
-                        patch=_PATCH_TEMPLATE.format(path=path),
-                    )
-                    for path in _PATHS
-                ]
+                SimpleNamespace(merge_base_commit=SimpleNamespace(sha="a" * 40), files=files)
             )
 
     def __init__(self) -> None:
-        from types import SimpleNamespace
-
-        self.rest = SimpleNamespace(repos=self._Repos(), pulls=self._Pulls())
+        self.rest = SimpleNamespace(repos=self._Repos())
 
 
 async def _multi_file_github_factory(installation_id: int) -> Any:
@@ -460,27 +461,27 @@ class _MixedGitHub:
                 )
             )
 
-    class _Pulls:
-        async def async_list_files(
-            self, owner: str, repo: str, pull_number: int, **kwargs: Any
+        async def async_compare_commits(
+            self, owner: str, repo: str, basehead: str, *, page: int, per_page: int
         ) -> _StubResponse:
+            assert basehead == "a" * 40 + "..." + "b" * 40
+            assert (page, per_page) == (1, 1)
+            files = [
+                _StubFileMeta(
+                    filename=path,
+                    status="added",
+                    additions=len(content.splitlines()),
+                    deletions=0,
+                    patch=_mixed_patch(path, content),
+                )
+                for path, (content, _lang) in _MIXED.items()
+            ]
             return _StubResponse(
-                parsed_data=[
-                    _StubFileMeta(
-                        filename=path,
-                        status="added",
-                        additions=len(content.splitlines()),
-                        deletions=0,
-                        patch=_mixed_patch(path, content),
-                    )
-                    for path, (content, _lang) in _MIXED.items()
-                ]
+                SimpleNamespace(merge_base_commit=SimpleNamespace(sha="a" * 40), files=files)
             )
 
     def __init__(self) -> None:
-        from types import SimpleNamespace
-
-        self.rest = SimpleNamespace(repos=self._Repos(), pulls=self._Pulls())
+        self.rest = SimpleNamespace(repos=self._Repos())
 
 
 async def _mixed_github_factory(installation_id: int) -> Any:

@@ -102,11 +102,19 @@ class PRContext(BaseModel):
     pr_title: str
     pr_body: str | None = None
     base_sha: str
+    # Intake learns GitHub's common ancestor when it fetches the comparison.
+    diff_base_sha: str | None = None
     head_sha: str
     author: str
     changed_files: tuple[ChangedFile, ...]
     total_additions: int = Field(ge=0)
     total_deletions: int = Field(ge=0)
+    webhook_file_count: int | None = Field(default=None, ge=0)
+
+    @property
+    def source_base_sha(self) -> str:
+        """Commit used for BASE file contents, including reviews saved before diff pinning."""
+        return self.diff_base_sha or self.base_sha
 
 
 __all__ = [

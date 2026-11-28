@@ -24,7 +24,7 @@ from outrider.audit.events import FileExaminationEvent, ReviewPhaseEvent
 from outrider.coordinates.diff_parser import validate_diff_path
 from outrider.coordinates.errors import CoordinateError
 from outrider.db.models.reviews import Review
-from outrider.github.fetch import fetch_file_content_at, list_pr_files
+from outrider.github.fetch import compare_review_files, fetch_file_content_at
 from outrider.policy.canonical import compute_phase_id
 from outrider.schemas.pr_context import ChangedFile, PRContext
 
@@ -42,9 +42,6 @@ __all__ = ["intake"]
 
 logger = logging.getLogger(__name__)
 
-
-# IntakeConfig sets PR limits (docs/spec.md §6.10). Fetch max_files + 1 entries
-# so the first metadata page exposes a file-count overflow.
 
 # Bound concurrent content fetches to keep fan-out memory manageable.
 _CONCURRENCY_LIMIT = 8
@@ -134,20 +131,29 @@ async def intake(
             await _emit_phase_end(phase_event_sink, state, phase_id)
             return Command(goto=END)  # type: ignore[arg-type]  # END is a runtime sentinel not in the named-dest Literal
 
+        # Skip known oversized reviews before downloading the comparison and its patches.
+        total_lines = pr_context.total_additions + pr_context.total_deletions
+        file_count = pr_context.webhook_file_count
+        if total_lines > limits.max_lines or (
+            file_count is not None and file_count > limits.max_files
+        ):
+            await _set_review_status(db_factory, state.review_id, "skipped")
+            await _emit_phase_end(phase_event_sink, state, phase_id)
+            return Command(goto=END)  # type: ignore[arg-type]
+
         github_client = await github_factory(pr_context.installation_id)
 
-        # Phase 1 (sequential): file list with status / counts / patch.
-        files_metadata = await list_pr_files(
+        # A newer push may have arrived since this review was queued.
+        diff_base_sha, files_metadata = await compare_review_files(
             github_client,
             owner=pr_context.owner,
             repo=pr_context.repo,
-            pull_number=pr_context.pr_number,
-            per_page=limits.max_files + 1,
+            base_sha=pr_context.base_sha,
+            head_sha=pr_context.head_sha,
         )
+        pr_context = pr_context.model_copy(update={"diff_base_sha": diff_base_sha})
 
-        # Whole-PR pre-flight size gate per docs/spec.md §6.10 (config-driven thresholds).
-        total_lines = pr_context.total_additions + pr_context.total_deletions
-        if total_lines > limits.max_lines or len(files_metadata) > limits.max_files:
+        if len(files_metadata) > limits.max_files:
             await _set_review_status(db_factory, state.review_id, "skipped")
             await _emit_phase_end(phase_event_sink, state, phase_id)
             return Command(goto=END)  # type: ignore[arg-type]  # END is a runtime sentinel not in the named-dest Literal
@@ -411,7 +417,7 @@ async def _fetch_both_sides(
             owner=pr_context.owner,
             repo=pr_context.repo,
             path=base_path,
-            ref=pr_context.base_sha,
+            ref=pr_context.source_base_sha,
         ),
         _semaphore_guarded_fetch(
             semaphore,
@@ -522,7 +528,7 @@ async def _process_one_file(
                 byte_budget=byte_budget,
                 event_path=filename,
                 fetch_path=filename,
-                ref=pr_context.base_sha,
+                ref=pr_context.source_base_sha,
             )
             if content_base is None:
                 return None

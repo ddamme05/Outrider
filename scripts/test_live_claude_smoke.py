@@ -25,13 +25,14 @@ for p in (str(_SCRIPTS), str(_ROOT), str(_ROOT / "src")):
 
 from _git_range_scenario import FileEntry  # noqa: E402
 from live_claude_smoke import (  # noqa: E402
+    _BASE_SHA,
     _INSTALLATION_ID,
     _demo_decision,
     _make_scenario_github_factory,
     _Scenario,
 )
 
-from outrider.github.fetch import fetch_file_content_at, list_pr_files  # noqa: E402
+from outrider.github.fetch import compare_review_files, fetch_file_content_at  # noqa: E402
 from outrider.schemas.hitl import PerFindingOutcome  # noqa: E402
 
 _CONTENT_HEAD = "x = 1\ny = 2\n"
@@ -75,7 +76,7 @@ def test_stub_factory_is_awaitable() -> None:
 def test_real_fetch_wrappers_accept_the_stub_client() -> None:
     """Drive the REAL src fetch wrappers (intake's actual calls) against the stub.
 
-    `list_pr_files` and `fetch_file_content_at` are exactly what intake invokes
+    `compare_review_files` and `fetch_file_content_at` are exactly what intake invokes
     after awaiting the factory, so this pins the client surface end to end
     without a database or a model call.
     """
@@ -84,7 +85,10 @@ def test_real_fetch_wrappers_accept_the_stub_client() -> None:
 
     async def _drive() -> None:
         gh = await factory(_INSTALLATION_ID)
-        files = await list_pr_files(gh, owner="o", repo="r", pull_number=7)
+        diff_base, files = await compare_review_files(
+            gh, owner="o", repo="r", base_sha=_BASE_SHA, head_sha=scenario.head_sha
+        )
+        assert diff_base == _BASE_SHA
         assert [f.filename for f in files] == ["src/example.py"]
         content = await fetch_file_content_at(
             gh, owner="o", repo="r", path="src/example.py", ref=scenario.head_sha

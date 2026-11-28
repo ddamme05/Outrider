@@ -12,6 +12,7 @@ import json
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Protocol
 from uuid import uuid4
 
@@ -190,51 +191,29 @@ class _StubReposAPI:
             )
         )
 
-
-class _StubPullsAPI:
-    async def async_list_files(
-        self,
-        owner: str,
-        repo: str,
-        pull_number: int,
-        **kwargs: Any,
+    async def async_compare_commits(
+        self, owner: str, repo: str, basehead: str, *, page: int, per_page: int
     ) -> _StubResponse:
-        # Validate the graph passed the seed PR coordinates through.
-        assert owner == _SEED_OWNER, f"unexpected owner {owner!r}"
-        assert repo == _SEED_REPO, f"unexpected repo {repo!r}"
-        assert pull_number == _SEED_PULL_NUMBER, f"unexpected pull_number {pull_number}"
-        # Pin the load-bearing per_page contract: intake requests
-        # `IntakeConfig.max_files + 1` (= 31 by default) so a single API call surfaces
-        # any "over the gate" PR without paginating. A regression that dropped or
-        # changed this coupling would silently bypass the size gate in production;
-        # without this assert the test stays green because the stub returns a fixed
-        # 1-file response anyway.
-        from outrider.agent.nodes.intake_config import IntakeConfig  # noqa: PLC0415
-
-        expected_per_page = IntakeConfig().max_files + 1
-        per_page = kwargs.get("per_page")
-        assert per_page == expected_per_page, (
-            f"intake must request per_page = IntakeConfig().max_files + 1 "
-            f"(= {expected_per_page}); got per_page={per_page!r}"
-        )
-
+        assert (owner, repo) == (_SEED_OWNER, _SEED_REPO)
+        assert basehead == "a" * 40 + "..." + "b" * 40
+        assert (page, per_page) == (1, 1)
+        files = [
+            _StubFileMeta(
+                filename=_SEED_FILENAME,
+                status="modified",
+                additions=5,
+                deletions=2,
+                patch=_SEED_PATCH,
+            )
+        ]
         return _StubResponse(
-            parsed_data=[
-                _StubFileMeta(
-                    filename=_SEED_FILENAME,
-                    status="modified",
-                    additions=5,
-                    deletions=2,
-                    patch=_SEED_PATCH,
-                )
-            ]
+            SimpleNamespace(merge_base_commit=SimpleNamespace(sha="a" * 40), files=files)
         )
 
 
 class _StubRestAPI:
     def __init__(self) -> None:
         self.repos = _StubReposAPI()
-        self.pulls = _StubPullsAPI()
 
 
 class _StubGitHub:
@@ -623,7 +602,7 @@ async def test_triage_invocation_merges_partial_state_and_preserves_pr_context(
 ) -> None:
     """Default reducer overwrites; triage returns {'triage_result': ...};
     the result dict has triage_result populated AND pr_context survives
-    byte-for-byte unchanged. The PEP 544 isinstance gate at build time
+    with its intake-resolved diff parent. The PEP 544 isinstance gate at build time
     already passed for the sink; this test verifies the runtime contract.
     """
     state = _build_valid_seed_state()
@@ -641,15 +620,13 @@ async def test_triage_invocation_merges_partial_state_and_preserves_pr_context(
     # "contract violated".
     assert "triage_result" in result, "triage_result missing from merged state"
     assert "pr_context" in result, "pr_context dropped from merged state"
-    # pr_context survives unchanged (compare model_dump shapes; the dict
-    # may contain Pydantic instances or dicts depending on LangGraph version)
-    original_pr_context_dump = state.pr_context.model_dump(mode="json")
-    result_pr_context = result["pr_context"]
-    if isinstance(result_pr_context, PRContext):
-        assert result_pr_context.model_dump(mode="json") == original_pr_context_dump
-    else:
-        # dict-shaped — direct compare after re-serializing the original
-        assert result_pr_context == original_pr_context_dump
+    # Intake records the comparison's common ancestor. Triage preserves every field.
+    expected_context = state.pr_context.model_dump(mode="json")
+    expected_context["diff_base_sha"] = "a" * 40
+    result_context = result["pr_context"]
+    if isinstance(result_context, PRContext):
+        result_context = result_context.model_dump(mode="json")
+    assert result_context == expected_context
 
     # Phase events were emitted: every node that ran fired its start+end pair
     # (phase-events-bound-work). Property-based assertion — count reflects

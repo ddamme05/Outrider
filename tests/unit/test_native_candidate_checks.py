@@ -456,7 +456,10 @@ def test_historical_assessment_requires_its_policy_and_cannot_override_live_mapp
 
 
 @pytest.mark.parametrize("previous_path", [None, "old_app.py"])
-def test_check_binds_shifted_base_evidence_to_its_side_and_preserves_original(previous_path):
+@pytest.mark.parametrize("diff_base", [None, "c" * 40])
+def test_check_binds_shifted_base_evidence_to_its_side_and_preserves_original(
+    previous_path, diff_base
+):
     state, response, refs = _case()
     original = refs[0].model_dump(mode="json")
     base = "# previous header\n" + _SOURCE
@@ -483,14 +486,17 @@ def test_check_binds_shifted_base_evidence_to_its_side_and_preserves_original(pr
     state = state.model_copy(
         update={
             "pr_context": state.pr_context.model_copy(
-                update={"changed_files": (changed, *state.pr_context.changed_files[1:])}
+                update={
+                    "changed_files": (changed, *state.pr_context.changed_files[1:]),
+                    "diff_base_sha": diff_base,
+                }
             )
         }
     )
     prepared = _prepare(state, response, refs[0])
     user = json.loads(prepared.request.user_prompt)
     assert user["change_context"]["availability"] == "available"
-    assert user["change_context"]["base_sha"] == state.pr_context.base_sha
+    assert user["change_context"]["base_sha"] == (diff_base or state.pr_context.base_sha)
     assert "-# previous header" in user["change_context"]["diff"]
     base_snippet = next(item for item in prepared.check.snippets if item.source_side == "base")
     assert base_snippet.file_path == base_path

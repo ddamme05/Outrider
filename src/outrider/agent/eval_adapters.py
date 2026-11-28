@@ -70,8 +70,29 @@ class _FixtureReposAPI:
     (`feedback_test_stubs_match_wire_format`).
     """
 
-    def __init__(self, content_by_path_ref: dict[tuple[str, str], str]) -> None:
+    def __init__(
+        self,
+        content_by_path_ref: dict[tuple[str, str], str],
+        *,
+        base_sha: str,
+        head_sha: str,
+        metas: list[_FixtureFileMeta],
+    ) -> None:
         self._content = content_by_path_ref
+        self._base_sha = base_sha
+        self._head_sha = head_sha
+        self._metas = metas
+
+    async def async_compare_commits(
+        self, owner: str, repo: str, basehead: str, *, page: int, per_page: int
+    ) -> _FixtureResponse:
+        if basehead != f"{self._base_sha}...{self._head_sha}" or (page, per_page) != (1, 1):
+            raise ValueError(f"unexpected fixture comparison {basehead!r} or pagination")
+        return _FixtureResponse(
+            SimpleNamespace(
+                merge_base_commit=SimpleNamespace(sha=self._base_sha), files=self._metas
+            )
+        )
 
     async def async_get_content(
         self, owner: str, repo: str, path: str, *, ref: str

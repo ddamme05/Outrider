@@ -1,8 +1,8 @@
 # Per-file content fetch helper for intake — vendor wrapper.
 """Fetch PR metadata, then individual file contents for intake.
 
-list_pr_files returns one page sized for intake's preflight limit. Once that gate
-passes, intake fetches file content in parallel. fetch_file_content_at validates
+Intake compares the queued commits and fetches file contents in parallel.
+fetch_file_content_at validates
 paths before the SDK call (paths-validated-before-use) and bounds encoded and
 decoded content allocations. Vendor access stays here, outside the agent nodes
 (vendor-sdks-only-in-wrappers).
@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "fetch_file_content_at",
+    "compare_review_files",
     "list_pr_files",
 ]
 
@@ -40,34 +41,30 @@ async def list_pr_files(
     pull_number: int,
     per_page: int = 31,
 ) -> list[Any]:
-    """Phase-1 of intake: return the per-file metadata list for a PR.
+    """List one page of files from the currently visible pull request."""
+    response = await gh.rest.pulls.async_list_files(owner, repo, pull_number, per_page=per_page)
+    return list(response.parsed_data)
 
-    Wraps `gh.rest.pulls.async_list_files(owner, repo, pull_number, per_page=...)`.
-    Each returned entry has `filename`, `status`, `additions`, `deletions`,
-    optionally `patch`, and (for renames) `previous_filename`. The intake
-    node consumes this list to (a) run the size pre-flight, (b) dispatch
-    the phase-2 content fan-out, (c) assemble the `ChangedFile` tuple.
 
-    **Pagination strategy.** GitHub's `/pulls/{number}/files` is paginated
-    (default `per_page=30`, max 100). Intake's size gate skips PRs with
-    more than `_SIZE_GATE_MAX_FILES` files outright. The caller passes
-    `per_page = _SIZE_GATE_MAX_FILES + 1`: if the response returns
-    `_SIZE_GATE_MAX_FILES + 1` entries, the size gate fires without
-    paginating further; if ≤ `_SIZE_GATE_MAX_FILES` are returned, the
-    list is complete. Default of 31 here preserves the invariant for
-    callers that don't pass an explicit value (defends against silent
-    gate bypass if intake's constant drifts up without a corresponding
-    `per_page` argument change).
+async def compare_review_files(
+    gh: InstallationGitHubClient, *, owner: str, repo: str, base_sha: str, head_sha: str
+) -> tuple[str, list[Any]]:
+    """Return the diff parent and changed files for the queued commits.
 
-    Owner and repo strings come from the validated webhook payload via
-    `RepositoryRef.owner.login` and `RepositoryRef.name` directly
-    (the canonical per-field source); `full_name` is informational
-    only and is NOT used to derive these values. They are not
-    path-validated here because they're URL-segments, not filesystem
-    paths.
+    GitHub includes up to 300 files on page one of a comparison. Even the
+    largest supported intake limit (99 files) can detect an overflow there.
+    The page size applies to commits, whose history intake does not need.
     """
-    resp = await gh.rest.pulls.async_list_files(owner, repo, pull_number, per_page=per_page)
-    return list(resp.parsed_data)
+    response = await gh.rest.repos.async_compare_commits(
+        owner, repo, f"{base_sha}...{head_sha}", page=1, per_page=1
+    )
+    comparison = response.parsed_data
+    if not isinstance(comparison.files, list):
+        raise ValueError("GitHub comparison omitted its first-page file list")
+    diff_base_sha = comparison.merge_base_commit.sha
+    if not diff_base_sha:
+        raise ValueError("GitHub comparison omitted its merge base SHA")
+    return diff_base_sha, comparison.files
 
 
 async def fetch_file_content_at(
