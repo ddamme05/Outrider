@@ -6,11 +6,13 @@ reviews do not. See FUP-066, FUP-064, and FUP-063."""
 
 from __future__ import annotations
 
+import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
+import httpx
 import pytest
 
 from outrider.agent.nodes import publish as publish_module
@@ -24,6 +26,10 @@ from outrider.audit.events import (
     compute_finding_content_hash,
 )
 from outrider.coordinates.errors import CoordinateError, CoordinateErrorKind
+from outrider.github.auth import make_installation_client_factory
+from outrider.github.config import GitHubAppSettings
+from outrider.github.credentials import EnvCredentialProvider
+from outrider.github.publisher import GitHubKitPublisher, GitHubPublishError
 from outrider.policy import EvidenceTier, FindingSeverity, FindingType
 from outrider.policy.dimensions import lookup_dimension
 from outrider.policy.severity import ACTIVE_POLICY_VERSION
@@ -821,3 +827,80 @@ async def test_publish_event_emits_with_canonical_dedup_identity() -> None:
     assert len(sink.results) == 1  # exactly one PublishEvent
     assert sink.results[0].review_id == state.review_id
     assert sink.results[0].github_review_id == 555
+
+
+@pytest.mark.parametrize("accepted_before_error", [True, False])
+async def test_review_post_recovery_after_server_error(
+    github_app_env: None,
+    accepted_before_error: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After an ambiguous POST, a fresh lookup decides whether the review still needs posting."""
+    state = _make_state(findings=(_make_finding(),), changed_files=(_make_changed_file(),))
+    sink = _RecordingPublishEventSink()
+    monkeypatch.setenv("OUTRIDER_GITHUB_APP_ID", "902761")
+    factory = make_installation_client_factory(EnvCredentialProvider(GitHubAppSettings()))
+    reviews: list[dict[str, object]] = []
+    requests: list[str] = []
+
+    async def github(
+        _transport: httpx.AsyncHTTPTransport, request: httpx.Request
+    ) -> httpx.Response:
+        if request.url.path == "/app/installations/42/access_tokens":
+            return httpx.Response(
+                201, json={"token": "test-token", "expires_at": "2099-01-01T00:00:00Z"}
+            )
+        assert request.url.path == "/repos/o/r/pulls/1/reviews"
+        requests.append(request.method)
+        if request.method == "GET":
+            if not accepted_before_error and requests == ["GET", "POST", "GET"]:
+                return httpx.Response(503, json={"message": "Try again"})
+            return httpx.Response(200, json=reviews, headers={"Cache-Control": "no-store"})
+        assert request.method == "POST"
+        first_post = requests.count("POST") == 1
+        if not accepted_before_error and requests.count("POST") == 2:
+            return httpx.Response(403, json={"message": "Rate limit"}, headers={"Retry-After": "1"})
+        if accepted_before_error or not first_post:
+            payload = json.loads(request.content)
+            assert len(payload["comments"]) == 1
+            reviews.append(
+                {
+                    "id": len(reviews) + 1,
+                    "body": payload["body"],
+                    "commit_id": payload["commit_id"],
+                    "user": {"type": "Bot"},
+                }
+            )
+        if first_post:
+            return httpx.Response(502, json={"message": "Bad Gateway"})
+        return httpx.Response(200, json=reviews[-1])
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", github)
+
+    async def publish() -> dict[str, object]:
+        return await publish_module.publish(
+            state,
+            publisher=GitHubKitPublisher(),
+            publish_event_sink=sink,
+            phase_event_sink=_RecordingPhaseEventSink(),
+            review_status_sink=_StubReviewStatusSink(),
+            github_factory=factory,
+        )
+
+    with pytest.raises(GitHubPublishError):
+        await publish()
+    assert requests == ["GET", "POST"], f"{len(reviews)} reviews created before recovery"
+    assert sink.attempts[-1].outcome is PublishAttemptOutcome.FAILED
+    result = await publish()
+    if accepted_before_error:
+        assert requests == ["GET", "POST", "GET"]
+        assert (
+            sink.attempts[-1].outcome is PublishAttemptOutcome.IDEMPOTENTLY_SKIPPED_EXTERNAL_RECORD
+        )
+    else:
+        assert requests == ["GET", "POST", "GET", "GET", "POST", "POST"]
+        assert sink.attempts[-1].outcome is PublishAttemptOutcome.SUCCESS
+    assert len(reviews) == 1
+    recovered = result["publish_result"]
+    assert isinstance(recovered, PublishResult)
+    assert recovered.github_review_id == reviews[0]["id"]
