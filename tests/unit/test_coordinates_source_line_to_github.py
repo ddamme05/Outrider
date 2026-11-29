@@ -157,3 +157,46 @@ def test_source_line_to_github_line_start_zero_raises() -> None:
             patch=_PATCH,
         )
     assert exc_info.value.kind is CoordinateErrorKind.BYTE_OFFSET_INVALID
+
+
+@pytest.mark.parametrize(
+    ("quote", "line_end", "expected"),
+    [
+        ("    β(value)\r\n    done()", 2, 2),
+        ("repeat()", 4, 1),
+        ("done()", 2, 1),
+        ("β(missing)", 4, 1),
+        ("\n    β(value)", 3, 1),
+        ("tail()", 7, 1),
+    ],
+)
+def test_quoted_anchor_stays_inside_claim_and_original_hunk(
+    quote: str, line_end: int, expected: int
+) -> None:
+    content = "start()\r\n    β(value)\r\n    done()\nrepeat()\nrepeat()\nplain\ntail()\n"
+    patch = (
+        "@@ -0,0 +1,4 @@\n+start()\r\n+    β(value)\r\n+    done()\n+repeat()\n"
+        "@@ -3,0 +7 @@\n+tail()\n"
+    )
+    result = source_line_to_github(
+        file_path="src/foo.py",
+        line_start=1,
+        line_end=line_end,
+        head_content=content,
+        patch=patch,
+        evidence=quote,
+    )
+    assert result.line == expected
+
+
+def test_quote_does_not_make_unreviewable_claim_start_commentable() -> None:
+    with pytest.raises(CoordinateError) as error:
+        source_line_to_github(
+            file_path="src/foo.py",
+            line_start=1,
+            line_end=2,
+            head_content="old\nnew\n",
+            patch="@@ -2 +2 @@\n-before\n+new\n",
+            evidence="new",
+        )
+    assert error.value.kind is CoordinateErrorKind.UNCHANGED_REGION

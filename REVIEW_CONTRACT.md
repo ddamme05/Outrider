@@ -233,6 +233,11 @@ The complete `ReviewFinding` serialization is in the catalog. Its fields are:
 | `publish_destination` | Code-selected `inline_comment`, `review_body`, `dashboard_only`, or `null` before placement. |
 | `content_hash`, `proposal_hash` | Code-computed identities for admitted content and its originating model proposal or structural producer record. |
 
+For a multiline model finding, an inline comment can appear on the first line of its
+exact quote when the quote occurs once in the file and begins within the reported
+range and the same reviewable diff hunk. The saved finding keeps its reported range.
+Comments carrying a suggested fix keep their original anchor.
+
 | `evidence_tier` | Basis required | Fixed `confidence` |
 |---|---|---|
 | `judged` | Model interpretation with admitted source evidence. | `0.5` |
