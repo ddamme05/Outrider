@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING, Final
 
 import httpx
 from githubkit import AppAuthStrategy, AppInstallationAuthStrategy, GitHub
+from githubkit.exception import GitHubException, RequestFailed
+from githubkit.retry import RETRY_DEFAULT, RetryOption
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -47,6 +49,15 @@ InstallationGitHubClient = GitHub[AppInstallationAuthStrategy]
 AppGitHubClient = GitHub[AppAuthStrategy]
 
 
+def _installation_retry(error: GitHubException, retry_count: int) -> RetryOption:
+    """Let publish check for an existing review before sending a second POST."""
+    if isinstance(error, RequestFailed) and 500 <= error.response.status_code < 600:
+        request = error.request
+        if request.method == "POST" and request.url.path.endswith("/reviews"):
+            return RetryOption(False)
+    return RETRY_DEFAULT(error, retry_count)
+
+
 def make_installation_client_factory(
     provider: GitHubCredentialProvider,
 ) -> Callable[[int], Awaitable[InstallationGitHubClient]]:
@@ -75,6 +86,7 @@ def make_installation_client_factory(
                 installation_id,
             ),
             timeout=_GITHUB_CLIENT_TIMEOUT,
+            auto_retry=_installation_retry,
         )
 
     return make_installation_client
