@@ -41,7 +41,7 @@ class InlineComment(BaseModel):
 
     # GitHub-side coordinates. Path is repo-relative POSIX form; line is
     # 1-indexed source-line on the head version of the diff. Both come
-    # from `coordinates.tree_sitter_to_github(...)` — never from model
+    # from `coordinates.source_line_to_github(...)` — never from model
     # output, never from finding.publish_destination (which is an
     # advisory hint coordinates may overwrite).
     path: Annotated[str, Field(max_length=1024)]

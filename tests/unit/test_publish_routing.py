@@ -322,6 +322,31 @@ async def test_reviewable_diff_line_routes_inline_comment() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("suggested_fix", "line"), [(None, 2), ("    return 2", 1)])
+async def test_multiline_comment_uses_quoted_line_unless_it_carries_a_fix(
+    suggested_fix: str | None, line: int
+) -> None:
+    finding = _make_finding(line_start=1, line_end=2)
+    finding.evidence = "    return 1"
+    finding.suggested_fix = suggested_fix
+    state = _make_state(findings=(finding,), changed_files=(_make_changed_file(),))
+    publisher = _StubPublisher()
+    await publish_module.publish(
+        state,
+        publisher=publisher,
+        publish_event_sink=_RecordingPublishEventSink(),
+        phase_event_sink=_RecordingPhaseEventSink(),
+        review_status_sink=_StubReviewStatusSink(),
+        github_factory=_stub_github_factory,
+    )
+
+    (comment,) = publisher.create_calls[0]["comments"]
+    assert comment.line == line
+    assert comment.finding_id == finding.finding_id
+    assert (finding.line_start, finding.line_end) == (1, 2)
+
+
+@pytest.mark.asyncio
 async def test_removed_base_requires_human_approval_and_posts_only_in_review_body(monkeypatch):
     from outrider.agent.nodes.hitl import hitl
     from outrider.agent.nodes.hitl_config import HITLConfig

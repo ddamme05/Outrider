@@ -24,11 +24,9 @@ if TYPE_CHECKING:
 class GitHubCommentLocation(BaseModel):
     """Output of coordinate translation per docs/spec.md §7.2.
 
-    V1 returns single-line locations only — `start_line` / `start_side` stay
-    None for every successful translation, regardless of whether the byte
-    span covers a single line or multiple lines (multi-line spans collapse
-    to the line containing `byte_start`). Multi-line GitHub-comment support
-    is a follow-up.
+    Both translators return a single reviewable line. The byte-span translator
+    uses the start of the span. The publisher can prefer a cited line within
+    the finding's range. Both leave `start_line` and `start_side` unset.
 
     `file_path` is treated as opaque at the type layer — format validation
     (relative-only, no `..` traversal, no shell metacharacters) is
@@ -102,12 +100,20 @@ def tree_sitter_to_github(
     _validate_byte_span(byte_start, byte_end, len(head_bytes))
 
     head_line = _byte_offset_to_line(head_bytes, byte_start)
-    matched_file = _find_patched_file(patch, validated_path)
+    return _location_in_hunk(validated_path, patch, head_line)
 
+
+def _location_in_hunk(
+    validated_path: str, patch: str, head_line: int, *, quoted_line: int | None = None
+) -> GitHubCommentLocation:
+    matched_file = _find_patched_file(patch, validated_path)
     for hunk in matched_file:
         # target_start / target_length give the 1-indexed head-side line range
         # (added + context lines; deletions don't count toward target_length).
-        if hunk.target_start <= head_line < hunk.target_start + hunk.target_length:
+        hunk_end = hunk.target_start + hunk.target_length
+        if hunk.target_start <= head_line < hunk_end:
+            if quoted_line is not None and head_line < quoted_line < hunk_end:
+                head_line = quoted_line
             return GitHubCommentLocation(
                 file_path=validated_path,
                 line=head_line,
@@ -257,25 +263,13 @@ def source_line_to_github(
     line_end: int,
     head_content: str,
     patch: str,
+    evidence: str | None = None,
 ) -> GitHubCommentLocation:
-    """Source-line publisher entry point — line coords → GitHub comment location.
+    """Place a comment on the reported range, preferring a unique cited line in its hunk.
 
-    The byte-based `tree_sitter_to_github` is the canonical translator
-    (analyze produces tree-sitter byte spans). `ReviewFinding` carries
-    `line_start` / `line_end` instead — the publish node uses this
-    surface to bridge to GitHub's line-based comment API without
-    inlining the line→byte math (which would violate
-    `coordinates-module-is-sole-translator`).
-
-    Translates the source line range to a byte span via
-    `_line_to_byte_offset` and delegates to `tree_sitter_to_github`.
-    Same `CoordinateError(kind=...)` taxonomy applies: out-of-bounds
-    lines raise `BYTE_OFFSET_INVALID`; unchanged-region spans raise
-    `UNCHANGED_REGION`; etc.
-
-    V1 collapses multi-line findings to the line containing
-    `line_start` per the existing `tree_sitter_to_github` semantics
-    (`docs/spec.md` §5.6).
+    Both ends of the reported range must exist, and its first line must be reviewable.
+    The optional quote can refine placement only within that range. Callers with
+    a line-specific suggested replacement keep the original anchor.
     """
     head_bytes = head_content.encode("utf-8")
     byte_start = _line_to_byte_offset(head_bytes, line_start)
@@ -295,23 +289,16 @@ def source_line_to_github(
             f"past the last content line",
             kind=CoordinateErrorKind.BYTE_OFFSET_INVALID,
         )
-    # `line_end` is 1-indexed inclusive in `ReviewFinding`; the half-open
-    # byte interval ends at the START of line_end + 1, OR at end-of-buffer
-    # when line_end is the legitimate last line of the file.
-    try:
-        byte_end = _line_to_byte_offset(head_bytes, line_end + 1)
-    except CoordinateError:
-        # line_end is the LAST line of the file (the validation above
-        # confirmed line_end itself is reachable, so this except can
-        # only fire when line_end + 1 would be past EOF — the
-        # legitimate end-of-buffer case).
-        byte_end = len(head_bytes)
-    return tree_sitter_to_github(
-        file_path=file_path,
-        byte_start=byte_start,
-        byte_end=byte_end,
-        head_content=head_content,
-        patch=patch,
+    quoted_line = None
+    if evidence and line_start < line_end and evidence.partition("\n")[0].strip():
+        quote = evidence.encode("utf-8")
+        offset = head_bytes.find(quote)
+        if offset > byte_start and head_bytes.find(quote, offset + 1) == -1:
+            candidate = _byte_offset_to_line(head_bytes, offset)
+            if candidate <= line_end:
+                quoted_line = candidate
+    return _location_in_hunk(
+        validate_diff_path(file_path), patch, line_start, quoted_line=quoted_line
     )
 
 

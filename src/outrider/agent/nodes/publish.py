@@ -75,6 +75,7 @@ from outrider.coordinates import (
     source_line_to_github,
 )
 from outrider.coordinates.errors import CoordinateErrorKind
+from outrider.policy import EvidenceTier
 from outrider.policy.canonical import compute_phase_id
 from outrider.policy.publish_eligibility import (
     count_gated_approvals,
@@ -954,6 +955,11 @@ def _resolve_inline_location(
         line_end=finding.line_end,
         head_content=changed_file.content_head,
         patch=changed_file.patch,
+        evidence=(
+            finding.evidence
+            if finding.evidence_tier is EvidenceTier.JUDGED and finding.suggested_fix is None
+            else None
+        ),
     )
 
 
