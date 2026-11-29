@@ -1,7 +1,7 @@
 """Load size limits for pull requests entering review.
 
-OUTRIDER_INTAKE_MAX_LINES and OUTRIDER_INTAKE_MAX_FILES default to 1000 changed
-lines and 30 files. Startup passes them into intake
+OUTRIDER_INTAKE_MAX_FILES defaults to 30. OUTRIDER_INTAKE_MAX_LINES opts into a
+changed-line limit. Startup passes both settings into intake
 (nodes-receive-deps-via-closure). The file limit cannot exceed 99 because intake
 requests one extra entry to detect overflow within GitHub's 100-item page.
 
@@ -25,5 +25,5 @@ class IntakeConfig(BaseSettings):
         frozen=True,
     )
 
-    max_lines: int = Field(default=1000, gt=0)
+    max_lines: int | None = Field(default=None, gt=0)
     max_files: int = Field(default=30, gt=0, le=99)

@@ -203,7 +203,10 @@ def _validate_required_dependencies(
 
 
 def _validate_numeric_settings(
-    *, total_review_budget_tokens: int, analyze_max_concurrency: int
+    *,
+    total_review_budget_tokens: int,
+    analyze_max_file_tokens: int | None,
+    analyze_max_concurrency: int,
 ) -> None:
     # `bool` is rejected explicitly: `isinstance(True, int)` is True in Python.
     if not isinstance(total_review_budget_tokens, int) or isinstance(
@@ -213,6 +216,10 @@ def _validate_numeric_settings(
             f"total_review_budget_tokens must be int "
             f"(got type: {type(total_review_budget_tokens).__name__})"
         )
+    if analyze_max_file_tokens is not None and (
+        type(analyze_max_file_tokens) is not int or analyze_max_file_tokens < 1
+    ):
+        raise BuildGraphError("analyze_max_file_tokens must be a positive integer when set")
     # >= 1 as well: a zero-permit semaphore would deadlock the first worker forever.
     if (
         not isinstance(analyze_max_concurrency, int)
@@ -399,6 +406,7 @@ def build_graph(  # noqa: PLR0913 — closure-injected deps surface; one kwarg p
     publisher: GitHubPublisher,
     import_path_resolver: ImportPathResolver,
     total_review_budget_tokens: int = DEFAULT_REVIEW_BUDGET_TOKENS,
+    analyze_max_file_tokens: int | None = None,
     analyze_max_concurrency: int = ANALYZE_MAX_CONCURRENCY,
     supplemental_context_enabled: bool = True,
     called_function_context_enabled: bool = False,
@@ -473,6 +481,7 @@ def build_graph(  # noqa: PLR0913 — closure-injected deps surface; one kwarg p
     )
     _validate_numeric_settings(
         total_review_budget_tokens=total_review_budget_tokens,
+        analyze_max_file_tokens=analyze_max_file_tokens,
         analyze_max_concurrency=analyze_max_concurrency,
     )
     _validate_factories(
@@ -541,6 +550,7 @@ def build_graph(  # noqa: PLR0913 — closure-injected deps surface; one kwarg p
         anomaly_sink=anomaly_sink,
         import_path_resolver=import_path_resolver,
         total_review_budget_tokens=total_review_budget_tokens,
+        max_file_tokens=analyze_max_file_tokens,
         supplemental_context_enabled=supplemental_context_enabled,
         called_function_context_enabled=called_function_context_enabled,
         module_context_enabled=module_context_enabled,
@@ -573,6 +583,7 @@ def build_graph(  # noqa: PLR0913 — closure-injected deps surface; one kwarg p
         analyze_event_sink=analyze_event_sink,
         candidate_event_sink=candidate_event_sink,
         total_review_budget_tokens=total_review_budget_tokens,
+        max_file_tokens=analyze_max_file_tokens,
         trivial_scope_filter_enabled=trivial_scope_filter_enabled,
         analyze_observed_skip_enforced=analyze_observed_skip_enforced,
         analyze_cache_store=analyze_cache_store,

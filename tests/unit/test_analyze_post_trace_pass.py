@@ -302,7 +302,10 @@ async def test_pass_index_derives_from_analysis_rounds_state() -> None:
     assert len(provider.calls) == 0
 
 
-async def test_pass_1_emits_round_with_pass_index_1_and_distinct_round_id() -> None:
+@pytest.mark.parametrize("over_limit", [False, True])
+async def test_pass_1_emits_round_with_pass_index_1_and_distinct_round_id(
+    over_limit: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """End-to-end pass-1 test: state has one pass-0 round + one
     trace-fetched file. Mock LLM returns an INFERRED proposal.
     Verify:
@@ -337,6 +340,8 @@ async def test_pass_1_emits_round_with_pass_index_1_and_distinct_round_id() -> N
         }
     )
     provider = _MockLLMProvider(response_text=inferred_response)
+    if over_limit:
+        monkeypatch.setattr(provider, "exceeds_input_limit", lambda request: True, raising=False)
 
     # Build a source finding the trace_fetched_file can point at —
     # analyze pass-1's `source_findings_by_id` lookup (added per R4)
@@ -401,6 +406,13 @@ async def test_pass_1_emits_round_with_pass_index_1_and_distinct_round_id() -> N
     # one (the bug Codex caught on round-N+1).
     seed_round_id = state.analysis_rounds[0].round_id
     assert new_round.round_id != seed_round_id
+
+    if over_limit:
+        assert not provider.calls
+        assert new_round.files_skipped == ("src/middleware/auth.py",)
+        assert not new_round.files_examined
+        assert file_examination_sink.events[0].skip_reason.value == "PROVIDER_INPUT_LIMIT"
+        return
 
     # files_examined lists the trace-fetched file, NOT pr_context.changed_files
     # (which is empty in this state).

@@ -3314,7 +3314,7 @@ export interface components {
          *     Imported by `outrider/audit/events.py` per `DECISIONS.md#018`.
          * @enum {string}
          */
-        SkipReason: "OVERSIZED" | "VENDORED" | "GENERATED_FILENAME" | "MINIFIED" | "GENERATED_BANNER" | "BINARY" | "COST_BUDGET_EXHAUSTED" | "NO_REVIEWABLE_CONTEXT" | "NO_CHANGED_SCOPE_UNITS" | "UNSUPPORTED_LANGUAGE" | "ALL_SCOPES_TRIVIAL" | "PATCH_HEAD_MISALIGNED" | "PATCH_BASE_MISALIGNED";
+        SkipReason: "OVERSIZED" | "VENDORED" | "GENERATED_FILENAME" | "MINIFIED" | "GENERATED_BANNER" | "BINARY" | "COST_BUDGET_EXHAUSTED" | "PROVIDER_INPUT_LIMIT" | "NO_REVIEWABLE_CONTEXT" | "NO_CHANGED_SCOPE_UNITS" | "UNSUPPORTED_LANGUAGE" | "ALL_SCOPES_TRIVIAL" | "PATCH_HEAD_MISALIGNED" | "PATCH_BASE_MISALIGNED";
         /**
          * SlackInstallURL
          * @description JSON body of `GET /slack/install` when the caller sends `Accept: application/json`

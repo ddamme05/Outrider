@@ -739,7 +739,7 @@
             "type": "string"
           },
           "ReviewTier": {
-            "description": "Per-file review tier produced by the triage node, per spec §4.1.2.\n\nDEEP / STANDARD / SKIM are the LLM-produced classifications; SKIP is\npopulated by the §6.10 size-cap policy gate (separate spec) when a PR\nexceeds the agentic-review thresholds (>1000 changed lines OR >30\nfiles — both PR-level metrics; §6.10 has no per-file size policy).\nLowercase serialized values match project enum convention.",
+            "description": "Per-file review tier produced by the triage node, per spec §4.1.2.\n\nDEEP / STANDARD / SKIM are the LLM-produced classifications; SKIP is\npopulated by the §6.10 size-cap policy gate (separate spec) when a PR\nexceeds its configured file-count or optional changed-line limit.\nLowercase serialized values match project enum convention.",
             "enum": [
               "deep",
               "standard",

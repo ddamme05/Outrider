@@ -598,6 +598,7 @@ def build_lifespan(
                 patch_config=patch_config,
                 brief_summary=SummaryConfig().brief_summary,
                 total_review_budget_tokens=analyze_config.review_budget_tokens,
+                analyze_max_file_tokens=analyze_config.max_file_tokens,
                 analyze_max_concurrency=analyze_config.max_concurrency,
                 companion_context_enabled=analyze_config.companion_context_enabled,
                 checkpointer=checkpointer,

@@ -83,6 +83,6 @@ def test_skip_reason_patch_head_misaligned_exists_and_admits() -> None:
     assert event.skip_reason == SkipReason.PATCH_HEAD_MISALIGNED
 
 
-def test_skip_reason_has_thirteen_total_values() -> None:
-    """Six parser exclusions and seven analysis reasons, including BASE/HEAD misalignment."""
-    assert len(list(SkipReason)) == 13
+def test_skip_reason_includes_provider_limit_in_analysis() -> None:
+    assert SkipReason.PROVIDER_INPUT_LIMIT.stage() == "analyze"
+    assert len(SkipReason) == 14

@@ -217,9 +217,7 @@ async def test_tight_primary_allocation_omits_unfunded_launch_context(deps: dict
     assert '"serial": true' in generous.arg.review_context
     unknown = await analyze(review("test.js", "example.json"), **deps)
     (primary,) = unknown.goto
-    tight = await analyze(
-        state, **{**deps, "total_review_budget_tokens": primary.arg.allocation_tokens * 4}
-    )
+    tight = await analyze(state, **{**deps, "max_file_tokens": primary.arg.allocation_tokens})
     (kept,) = tight.goto
     assert kept.arg.allocation_tokens >= primary.arg.allocation_tokens
     assert '"serial": true' not in kept.arg.review_context

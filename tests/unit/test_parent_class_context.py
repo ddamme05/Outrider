@@ -143,7 +143,7 @@ async def test_insufficient_headroom_preserves_existing_constructor_context(
     )
     deps.update(
         provider=_StubLLMProvider('{"findings":[]}'),
-        total_review_budget_tokens=4 * expected.estimated_tokens,
+        max_file_tokens=expected.estimated_tokens,
     )
     result = await run_analyze_pass(state, deps)
     (request,) = deps["provider"].calls

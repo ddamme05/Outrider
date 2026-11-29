@@ -582,6 +582,7 @@ async def _drive(
         seed_state = _seed_state_for_scenario(review_id, scenario)
         analyzed_label = scenario.label
 
+    analyze_config = AnalyzeConfig()
     graph = build_graph(
         db_factory=session_factory,
         github_factory=github_factory,
@@ -611,10 +612,8 @@ async def _drive(
         # to this script's ephemeral test DB; telemetry is queryable there
         # until the run's DB is dropped.
         analyze_cache_store=AnalyzeCacheStore(session_factory=session_factory),
-        # Respect OUTRIDER_ANALYZE_REVIEW_BUDGET_TOKENS (mirrors api/lifespan.py).
-        # Without this, build_graph defaults to 200k and a large multi-file review
-        # (the #6 27-file showcase) starves files at the analyze cost gate.
-        total_review_budget_tokens=AnalyzeConfig().review_budget_tokens,
+        total_review_budget_tokens=analyze_config.review_budget_tokens,
+        analyze_max_file_tokens=analyze_config.max_file_tokens,
     )
     _say(
         f"  Models ............... {model_config.analyze_model} (analyze) + "

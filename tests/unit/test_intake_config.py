@@ -18,7 +18,7 @@ def _clear_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_defaults_match_spec() -> None:
     cfg = IntakeConfig()
-    assert cfg.max_lines == 1000
+    assert cfg.max_lines is None
     assert cfg.max_files == 30
 
 
@@ -36,9 +36,10 @@ def test_direct_construction_overrides() -> None:
     assert cfg.max_lines == 200
 
 
+@pytest.mark.parametrize("key", ["OUTRIDER_INTAKE_MAX_FILES", "OUTRIDER_INTAKE_MAX_LINES"])
 @pytest.mark.parametrize("bad", ["0", "-1"])
-def test_rejects_nonpositive(monkeypatch: pytest.MonkeyPatch, bad: str) -> None:
-    monkeypatch.setenv("OUTRIDER_INTAKE_MAX_FILES", bad)
+def test_rejects_nonpositive(monkeypatch: pytest.MonkeyPatch, key: str, bad: str) -> None:
+    monkeypatch.setenv(key, bad)
     with pytest.raises(ValidationError):
         IntakeConfig()
 
