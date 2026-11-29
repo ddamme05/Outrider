@@ -57,6 +57,7 @@ __all__ = [
     "LLMPricingMissingError",
     "LLMProvider",
     "LLMProviderError",
+    "ProviderInputLimit",
     "LLMRateLimitError",
     "LLMRefusalError",
     "LLMRequest",
@@ -853,6 +854,13 @@ class LLMExchangePersister(Protocol):
     ) -> None:
         """Persist the audit event + content row in one transaction."""
         ...
+
+
+@runtime_checkable
+class ProviderInputLimit(Protocol):
+    """Optional local check for providers that reject an input before dispatch."""
+
+    def exceeds_input_limit(self, request: LLMRequest) -> bool: ...
 
 
 @runtime_checkable

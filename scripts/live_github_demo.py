@@ -553,6 +553,7 @@ async def _run(args: argparse.Namespace) -> int:
             # multi-DEEP-file PR reviews every file (the reserve protects the
             # high-severity ones at any budget; a bigger budget catches the rest).
             total_review_budget_tokens=analyze_config.review_budget_tokens,
+            analyze_max_file_tokens=analyze_config.max_file_tokens,
             # Fan-out width. Was omitted, so the demo silently ran at build_graph's default and
             # ignored OUTRIDER_ANALYZE_MAX_CONCURRENCY — set =1 for the sequential A/B baseline.
             analyze_max_concurrency=analyze_config.max_concurrency,

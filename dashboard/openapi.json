@@ -7061,6 +7061,7 @@
           "GENERATED_BANNER",
           "BINARY",
           "COST_BUDGET_EXHAUSTED",
+          "PROVIDER_INPUT_LIMIT",
           "NO_REVIEWABLE_CONTEXT",
           "NO_CHANGED_SCOPE_UNITS",
           "UNSUPPORTED_LANGUAGE",

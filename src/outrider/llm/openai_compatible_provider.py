@@ -251,6 +251,18 @@ class OpenAICompatibleProvider:
             f"models={self._models!r} persister={persister_status}>"
         )
 
+    def exceeds_input_limit(self, request: LLMRequest) -> bool:
+        """Identify files that the local price guard would refuse before dispatch."""
+        if self._closed or self._persister is None or request.model not in self._models:
+            # Let complete report the lifecycle or configuration failure for this review.
+            return False
+        ceiling = self._profile.flat_rate_input_ceiling_tokens
+        if ceiling is None:
+            return False
+        return (
+            _input_token_bound(request, _build_sdk_kwargs(request, profile=self._profile)) > ceiling
+        )
+
     async def complete(self, request: LLMRequest) -> LLMResponse:
         """Send `request` to the configured host; return `LLMResponse`.
 
@@ -295,14 +307,7 @@ class OpenAICompatibleProvider:
         # post-call check also compares the reported usage against this ceiling.
         ceiling = self._profile.flat_rate_input_ceiling_tokens
         if ceiling is not None:
-            byte_bound = (
-                len(request.system_prompt.encode("utf-8"))
-                + len(request.user_prompt.encode("utf-8"))
-                + OPENAI_FRAMING_TOKEN_ALLOWANCE
-            )
-            response_format = sdk_kwargs.get("response_format", {})
-            if response_format.get("type") == "json_schema":
-                byte_bound += len(json.dumps(response_format).encode("ascii"))
+            byte_bound = _input_token_bound(request, sdk_kwargs)
             if byte_bound > ceiling:
                 raise LLMInvalidRequestError(
                     f"request's conservative input bound ({byte_bound} including messages, "
@@ -623,6 +628,19 @@ class GLMProvider(OpenAICompatibleProvider):
         models: tuple[str, ...] = (GLM_MODEL_ID,),
     ) -> None:
         super().__init__(api_key, profile=BASETEN_PROFILE, persister=persister, models=models)
+
+
+def _input_token_bound(request: LLMRequest, sdk_kwargs: dict[str, Any]) -> int:
+    """Include the transmitted response schema and framing in the byte upper bound."""
+    byte_bound = (
+        len(request.system_prompt.encode("utf-8"))
+        + len(request.user_prompt.encode("utf-8"))
+        + OPENAI_FRAMING_TOKEN_ALLOWANCE
+    )
+    response_format = sdk_kwargs.get("response_format", {})
+    if response_format.get("type") == "json_schema":
+        byte_bound += len(json.dumps(response_format).encode("ascii"))
+    return byte_bound
 
 
 def _build_sdk_kwargs(request: LLMRequest, *, profile: HostProfile) -> dict[str, Any]:

@@ -83,16 +83,14 @@ def _inputs(source=_HEAD):
     return changed, prepared, prior
 
 
-async def _capture(
-    source=_HEAD, *, budget=node.DEFAULT_REVIEW_BUDGET_TOKENS, response='{"findings":[]}'
-):
+async def _capture(source=_HEAD, *, max_file_tokens=None, response='{"findings":[]}'):
     changed, prepared, prior = _inputs(source)
     state = recorders._build_review_state(
         pr_context=recorders._build_pr_context(changed_files=(changed,)),
         triage_result=recorders._build_triage_result(file_tiers={_PATH: recorders.ReviewTier.DEEP}),
     )
     deps = recorders.deps.__wrapped__()
-    deps.update(provider=recorders._StubLLMProvider(response), total_review_budget_tokens=budget)
+    deps.update(provider=recorders._StubLLMProvider(response), max_file_tokens=max_file_tokens)
     command = await node.analyze(state, **deps)
     (send,) = command.goto
     worker = await node.analyze_file(
@@ -148,7 +146,7 @@ async def test_scarce_budget_keeps_existing_context_and_cache_identity() -> None
     estimate = node._prepare_file_prompt(
         prepared, file_path=_PATH, pass_index=0, review_context=prior.text
     ).estimated_tokens
-    result = await _capture(budget=estimate * 4)
+    result = await _capture(max_file_tokens=estimate)
     assert result.payload.allocation_tokens == estimate
     assert result.payload.review_context == result.prior.text
     assert result.request.user_prompt == result.baseline.prompt_parts.user_prompt

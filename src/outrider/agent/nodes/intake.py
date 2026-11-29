@@ -147,7 +147,8 @@ async def intake(
 
         # Whole-PR pre-flight size gate per docs/spec.md §6.10 (config-driven thresholds).
         total_lines = pr_context.total_additions + pr_context.total_deletions
-        if total_lines > limits.max_lines or len(files_metadata) > limits.max_files:
+        exceeds_lines = limits.max_lines is not None and total_lines > limits.max_lines
+        if exceeds_lines or len(files_metadata) > limits.max_files:
             await _set_review_status(db_factory, state.review_id, "skipped")
             await _emit_phase_end(phase_event_sink, state, phase_id)
             return Command(goto=END)  # type: ignore[arg-type]  # END is a runtime sentinel not in the named-dest Literal

@@ -19,8 +19,6 @@ import pytest
 
 from outrider.agent.nodes.analyze import (
     DEFAULT_REVIEW_BUDGET_TOKENS,
-    MAX_PER_FILE_TOKENS_ABSOLUTE,
-    PER_FILE_CAP_FRACTION,
     _compute_per_file_cap,
     _estimate_tokens,
     _round_ended_at,
@@ -391,6 +389,7 @@ _WORKER_DEP_KEYS = (
     "analyze_event_sink",
     "active_policy_version",
     "total_review_budget_tokens",
+    "max_file_tokens",
     "trivial_scope_filter_enabled",
     "analyze_observed_skip_enforced",
     "analyze_cache_store",
@@ -1149,12 +1148,6 @@ async def test_is_eval_propagates_through_emitted_events(deps: dict[str, Any]) -
 # ---------------------------------------------------------------------------
 
 
-def test_per_file_cap_fraction_is_quarter() -> None:
-    """V1 fairness guard per FUP-044: one file can starve at most four
-    others. Drift here changes the audit signal for cost-budget skips."""
-    assert PER_FILE_CAP_FRACTION == 0.25
-
-
 def test_default_review_budget_is_pinned() -> None:
     """Default lives in the module so node-test scenarios can reason
     about cost-gate behavior. Production wires a tighter value from
@@ -1162,66 +1155,14 @@ def test_default_review_budget_is_pinned() -> None:
     assert DEFAULT_REVIEW_BUDGET_TOKENS == 200_000
 
 
-def test_max_per_file_tokens_absolute_is_pinned() -> None:
-    """Absolute ceiling on per-file pre-flight token estimate. Decouples
-    the per-file cap from caller-configurable budget — a 20× budget
-    inflation can't drag the per-file cap into Sonnet-call-overflow
-    territory. Drift here changes the audit signal for cost gates."""
-    assert MAX_PER_FILE_TOKENS_ABSOLUTE == 60_000
-
-
-def test_compute_per_file_cap_fraction_drives_at_default_budget() -> None:
-    """At the default budget (200K tokens), the fraction (0.25) is the
-    binding constraint: 200K * 0.25 = 50K < 60K absolute ceiling. The
-    helper picks the tighter of the two."""
-    assert _compute_per_file_cap(DEFAULT_REVIEW_BUDGET_TOKENS) == 50_000
-
-
-def test_compute_per_file_cap_absolute_ceiling_clamps_inflated_budget() -> None:
-    """At 1M budget, the fraction would yield 250K but the absolute
-    ceiling clamps to 60K. The min() picks the tighter constraint.
-    Pins the clamp value directly so a future drift in either ceiling
-    surfaces here without needing the full cost-gate flow."""
-    assert _compute_per_file_cap(1_000_000) == MAX_PER_FILE_TOKENS_ABSOLUTE
-
-
-def test_compute_per_file_cap_tiny_budget_yields_tiny_cap() -> None:
-    """Tiny budgets: the fraction still drives. 100 tokens * 0.25 = 25.
-    The fraction-truncating `int(...)` is the runtime; pinning the
-    behavior catches accidental round-vs-truncate changes."""
-    assert _compute_per_file_cap(100) == 25
-
-
-def test_compute_per_file_cap_tie_point_picks_absolute() -> None:
-    """At the exact tie (budget × 0.25 == MAX_PER_FILE_TOKENS_ABSOLUTE,
-    i.e., budget=240_000 → both ceilings yield 60_000), `min(a, b)`
-    returns either value since they're equal — the observable result is
-    60_000 either way. Pin so a future refactor to a branched
-    `if fraction > ABSOLUTE: ...` doesn't accidentally pick the wrong
-    branch at the tie point and drift to off-by-one."""
-    tie_budget = MAX_PER_FILE_TOKENS_ABSOLUTE * 4  # budget where 0.25*budget == ABSOLUTE
-    assert tie_budget == 240_000  # sanity: pins the arithmetic relationship
-    assert _compute_per_file_cap(tie_budget) == MAX_PER_FILE_TOKENS_ABSOLUTE
-
-
-def test_compute_per_file_cap_zero_budget_is_kill_switch() -> None:
-    """Budget = 0 → cap = 0. Every prompt's `estimated_tokens > 0`
-    (since `analyze_prompt.MAX_TOKENS` is positive), so every file
-    skips with `COST_BUDGET_EXHAUSTED`. This is a kill-switch by
-    construction — not a bug. Pin so the kill-switch semantics are
-    documented as part of the contract, not just emergent."""
-    assert _compute_per_file_cap(0) == 0
-
-
-def test_compute_per_file_cap_negative_budget_is_kill_switch() -> None:
-    """Negative budget produces a negative cap (mathematically valid
-    but operationally a stricter kill-switch — `estimated_tokens > -N`
-    is always True). Pin the documented contract: invalid/sentinel
-    budget values produce the safe outcome (skip everything), not a
-    permissive cap that admits LLM calls under bogus configuration."""
-    assert _compute_per_file_cap(-1) == 0  # int(-1 * 0.25) = 0 (Python int truncates toward zero)
-    # At very-negative budgets the fraction goes negative AND min picks it.
-    assert _compute_per_file_cap(-100) == -25
+@pytest.mark.parametrize(
+    ("budget", "file_limit", "expected"),
+    [(200_000, None, 200_000), (1_000_000, 60_000, 60_000), (100, 500, 100), (0, None, 0)],
+)
+def test_file_allocation_respects_review_budget_and_optional_limit(
+    budget: int, file_limit: int | None, expected: int
+) -> None:
+    assert _compute_per_file_cap(budget, file_limit) == expected
 
 
 def test_estimate_tokens_counts_bytes_not_codepoints() -> None:
@@ -1255,38 +1196,6 @@ def test_estimate_tokens_rounds_up_not_down() -> None:
     assert _estimate_tokens("ab") == 1
     # Edge: 0 bytes → 0 tokens (no overshoot on empty).
     assert _estimate_tokens("") == 0
-
-
-@pytest.mark.asyncio
-async def test_inflated_budget_does_not_lift_per_file_cap_past_absolute(
-    deps: dict[str, Any],
-) -> None:
-    """Caller passes a 20× budget. `PER_FILE_CAP_FRACTION` would lift the
-    per-file cap to 1M tokens; the absolute ceiling clamps it at 60K. A
-    prompt below 60K passes; one above would fail. We can't engineer a
-    >60K prompt in unit test, but we can verify the cap is computed via
-    `min(fraction*budget, ABSOLUTE)` by setting a budget where the
-    fraction would exceed ABSOLUTE and asserting the LLM call still
-    fires (prompt is well under 60K)."""
-    # 1M budget → fraction*budget = 250K. min(250K, 60K) = 60K. The
-    # default prompt is well under 60K, so the LLM call fires (the
-    # absolute-ceiling clamp prevents over-permissive cap).
-    deps["total_review_budget_tokens"] = 1_000_000
-    state = _build_review_state()
-
-    await run_analyze_pass(state, deps)
-
-    # Provider was called — confirms cost gate did not block.
-    assert len(deps["provider"].calls) == 1
-
-
-def test_no_review_id_kwarg_in_signature() -> None:
-    """`review_id` flows from `state.review_id` — never as a kwarg.
-    Pin so a future refactor that drifts the contract surfaces here."""
-    import inspect
-
-    sig = inspect.signature(analyze)
-    assert "review_id" not in sig.parameters
 
 
 # ---------------------------------------------------------------------------
@@ -3235,9 +3144,8 @@ async def test_import_context_uses_headroom_without_reducing_primary_allocations
     state = _build_review_state()
     baseline = await analyze(state, **deps)
     baseline_payload = baseline.goto[0].arg
-    tight_budget = baseline_payload.allocation_tokens * 4
-    for budget, expanded in ((DEFAULT_REVIEW_BUDGET_TOKENS, True), (tight_budget, False)):
-        options = {**deps, "total_review_budget_tokens": budget}
+    for limit, expanded in ((None, True), (baseline_payload.allocation_tokens, False)):
+        options = {**deps, "max_file_tokens": limit}
         base = (await analyze(state, **options)).goto[0].arg
         candidate = (
             (

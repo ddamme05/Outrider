@@ -700,11 +700,18 @@ def test_build_graph_rejects_publisher_missing_member() -> None:
 
 def test_build_graph_rejects_non_int_total_review_budget_tokens() -> None:
     """`total_review_budget_tokens` is a public int; non-int input fails
-    fast at construction rather than at first multiplication inside
-    `_compute_per_file_cap`."""
+    fast at graph construction."""
     args = _valid_args()
     args["total_review_budget_tokens"] = "200000"  # str, not int
     with pytest.raises(BuildGraphError, match="total_review_budget_tokens must be int"):
+        build_graph(**args)
+
+
+@pytest.mark.parametrize("limit", [True, 0, -1, "50000"])
+def test_build_graph_rejects_invalid_file_limit(limit: object) -> None:
+    args = _valid_args()
+    args["analyze_max_file_tokens"] = limit
+    with pytest.raises(BuildGraphError, match="analyze_max_file_tokens"):
         build_graph(**args)
 
 

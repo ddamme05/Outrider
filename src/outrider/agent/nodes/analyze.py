@@ -170,7 +170,7 @@ from outrider.coordinates import (
 )
 from outrider.coordinates.errors import CoordinateErrorKind
 from outrider.coordinates.spans import ScopedDiffEvidence, scoped_diff_evidence
-from outrider.llm.base import LLMRequest, _canonical_prompt_hash
+from outrider.llm.base import LLMRequest, ProviderInputLimit, _canonical_prompt_hash
 from outrider.llm.pricing import (
     PRICING_VERSION,
     CostUnpricedReason,
@@ -231,10 +231,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Limit each file's share of the review budget. Additional fairness policies
-# (including per-installation budgets) remain deferred to FUP-044.
-PER_FILE_CAP_FRACTION: Final[float] = 0.25
-
 # Reserved tokens are available only to pass-0 high-risk files (policy.recall;
 # specs/2026-06-17-analyze-cost-fairness.md Stage 1). They draw reserve first, then
 # general tokens. This protects some funding from benign files without bypassing
@@ -258,12 +254,6 @@ COST_BUDGET_STARVATION_THRESHOLD: Final[int] = 3
 # AnalyzeConfig reads OUTRIDER_ANALYZE_REVIEW_BUDGET_TOKENS; lifespan passes the
 # setting through build_graph. Direct callers may use this default.
 DEFAULT_REVIEW_BUDGET_TOKENS: Final[int] = 200_000
-
-# Absolute ceiling on the per-file pre-flight token estimate, applied
-# alongside `PER_FILE_CAP_FRACTION * budget`. Decouples the cap from
-# caller-configurable budget — a "monorepo PR" knob can't lift the
-# per-file cap into call-overflow territory.
-MAX_PER_FILE_TOKENS_ABSOLUTE: Final[int] = 60_000
 
 # Bytes-per-token divisor for `_estimate_tokens`. Code-leaning (over-
 # estimates vs Anthropic's prose 1:4 heuristic); the cost gate fails
@@ -396,15 +386,13 @@ def _fence_lang_for(path: str) -> str:
     return _FENCE_LANG_BY_EXTENSION.get(PurePosixPath(path).suffix.lower(), "text")
 
 
-def _compute_per_file_cap(total_review_budget_tokens: int) -> int:
-    """Limit a file to the smaller fractional or absolute token-estimate cap.
-
-    Non-positive review budgets reject all files. The absolute ceiling prevents a
-    larger review budget from permitting an oversized model call."""
-    return min(
-        int(total_review_budget_tokens * PER_FILE_CAP_FRACTION),
-        MAX_PER_FILE_TOKENS_ABSOLUTE,
-    )
+def _compute_per_file_cap(
+    total_review_budget_tokens: int, max_file_tokens: int | None = None
+) -> int:
+    """Use the review budget unless the operator sets a smaller per-file limit."""
+    if max_file_tokens is None:
+        return total_review_budget_tokens
+    return min(total_review_budget_tokens, max_file_tokens)
 
 
 def _round_ended_at(started_at: datetime, started_mono: float) -> datetime:
@@ -527,6 +515,7 @@ async def analyze_file(
     analyze_event_sink: AnalyzeEventSink,
     active_policy_version: str = ACTIVE_POLICY_VERSION,
     total_review_budget_tokens: int = DEFAULT_REVIEW_BUDGET_TOKENS,
+    max_file_tokens: int | None = None,
     trivial_scope_filter_enabled: bool = False,
     analyze_observed_skip_enforced: bool = False,
     analyze_cache_store: AnalyzeCacheStore | None = None,
@@ -590,7 +579,7 @@ async def analyze_file(
             candidate_event_sink=candidate_event_sink,
             active_policy_version=active_policy_version,
             pass_index=payload.pass_index,
-            per_file_cap_tokens=_compute_per_file_cap(total_review_budget_tokens),
+            per_file_cap_tokens=_compute_per_file_cap(total_review_budget_tokens, max_file_tokens),
             # The rendered-prompt estimate must fit this allocation. A low
             # planning estimate causes a skip rather than overspending.
             remaining_budget_tokens=payload.allocation_tokens,
@@ -1419,6 +1408,7 @@ async def analyze(
     import_path_resolver: ImportPathResolver,
     active_policy_version: str = ACTIVE_POLICY_VERSION,
     total_review_budget_tokens: int = DEFAULT_REVIEW_BUDGET_TOKENS,
+    max_file_tokens: int | None = None,
     supplemental_context_enabled: bool = True,
     called_function_context_enabled: bool = False,
     module_context_enabled: bool = False,
@@ -1484,7 +1474,7 @@ async def analyze(
     # The sequential trace pass derives its end time from this monotonic anchor
     # to survive backwards wall-clock jumps (FUP-141). Pass 0 ends in the aggregate.
     started_mono = time.monotonic()
-    per_file_cap_tokens = _compute_per_file_cap(total_review_budget_tokens)
+    per_file_cap_tokens = _compute_per_file_cap(total_review_budget_tokens, max_file_tokens)
 
     # Persist the phase start before any cache read or file work.
     await phase_event_sink.emit_phase(
@@ -2107,30 +2097,19 @@ async def _emit_skip(
     )
 
 
-async def _emit_skip_with_module_findings(
+async def _emit_skip_with_observed_findings(
     *,
     file_examination_sink: FileExaminationSink,
     review_id: UUID,
     is_eval: bool,
     file_path: str,
     skip_reason: SkipReason,
-    module_matches: tuple[ObservedMatch, ...],
+    matches: tuple[ObservedMatch, ...],
     installation_id: int,
     active_policy_version: str,
     phase_key: str | None,
 ) -> _FileOutcome:
-    """A skip that still emits the module arm's OBSERVED findings
-    (DECISIONS.md#062): the deterministic finding costs ZERO LLM tokens, so an
-    early skip — cost budget, all-trivial — must not drop it (the finding is
-    exactly what the module route exists to emit). The skip
-    FileExaminationEvent and its accounting (skip_reason on the outcome, e.g.
-    the COST_BUDGET_EXHAUSTED starvation counter) stand unchanged; the
-    findings ride out on `_ObservedSkipResult`, the enforced-skip carrier the
-    main loop admits with zero LLM accounting (they reach synthesize + HITL).
-    Same-content_hash producer duplicates collapse first-wins, mirroring the
-    enforced-skip branch — content_hash excludes evidence_tier, so two
-    same-span OBSERVED findings would otherwise trip
-    `AnalysisRound._enforce_findings_unique`."""
+    """Keep verified deterministic findings when a file cannot receive a model call."""
     outcome = await _emit_skip(
         file_examination_sink=file_examination_sink,
         review_id=review_id,
@@ -2139,8 +2118,10 @@ async def _emit_skip_with_module_findings(
         skip_reason=skip_reason,
         phase_key=phase_key,
     )
+    if not matches:
+        return outcome
     produced = produce_observed_findings(
-        module_matches,
+        matches,
         file_path=file_path,
         review_id=review_id,
         installation_id=installation_id,
@@ -3020,13 +3001,13 @@ async def _process_one_file(  # noqa: PLR0913, PLR0911, PLR0912, PLR0915 — orc
         )
         if budget_module_matches:
             # Keep the budget skip and retain the zero-token deterministic findings.
-            return await _emit_skip_with_module_findings(
+            return await _emit_skip_with_observed_findings(
                 file_examination_sink=file_examination_sink,
                 review_id=review_id,
                 is_eval=is_eval,
                 file_path=changed_file.path,
                 skip_reason=SkipReason.COST_BUDGET_EXHAUSTED,
-                module_matches=budget_module_matches,
+                matches=budget_module_matches,
                 installation_id=installation_id,
                 active_policy_version=active_policy_version,
                 phase_key=phase_key,
@@ -3108,13 +3089,13 @@ async def _process_one_file(  # noqa: PLR0913, PLR0911, PLR0912, PLR0915 — orc
                     lexical_bindings=parse_result.lexical_bindings,
                 )
                 if trivial_module_matches:
-                    return await _emit_skip_with_module_findings(
+                    return await _emit_skip_with_observed_findings(
                         file_examination_sink=file_examination_sink,
                         review_id=review_id,
                         is_eval=is_eval,
                         file_path=changed_file.path,
                         skip_reason=SkipReason.ALL_SCOPES_TRIVIAL,
-                        module_matches=trivial_module_matches,
+                        matches=trivial_module_matches,
                         installation_id=installation_id,
                         active_policy_version=active_policy_version,
                         phase_key=phase_key,
@@ -3258,16 +3239,6 @@ async def _process_one_file(  # noqa: PLR0913, PLR0911, PLR0912, PLR0915 — orc
                     )
                 )
 
-    # Count the file as examined before deterministic coverage or a model call.
-    await _emit_examination(
-        file_examination_sink=file_examination_sink,
-        review_id=review_id,
-        is_eval=is_eval,
-        file_path=changed_file.path,
-        parse_status=parse_status_for_event,
-        phase_key=phase_key,
-    )
-
     # Compute deterministic coverage before the model call so enforcement can
     # skip it. Shadow telemetry remains deferred until a successful call.
     observed_matches: tuple[ObservedMatch, ...] = ()
@@ -3313,6 +3284,14 @@ async def _process_one_file(  # noqa: PLR0913, PLR0911, PLR0912, PLR0915 — orc
             and observed_skip_event is not None
             and observed_skip_event.outcome == "would_skip"
         ):
+            await _emit_examination(
+                file_examination_sink=file_examination_sink,
+                review_id=review_id,
+                is_eval=is_eval,
+                file_path=changed_file.path,
+                parse_status=parse_status_for_event,
+                phase_key=phase_key,
+            )
             # Full deterministic coverage can skip the model call. The file still counts
             # as examined, and its findings pass through ordinary synthesis and approval.
             produced = produce_observed_findings(
@@ -3405,6 +3384,26 @@ async def _process_one_file(  # noqa: PLR0913, PLR0911, PLR0912, PLR0915 — orc
         response_schema_json=README_RESPONSE_SCHEMA_JSON
         if prepared.readme_sources
         else ANALYZE_RESPONSE_SCHEMA_JSON,
+    )
+    if isinstance(provider, ProviderInputLimit) and provider.exceeds_input_limit(request):
+        return await _emit_skip_with_observed_findings(
+            file_examination_sink=file_examination_sink,
+            review_id=review_id,
+            is_eval=is_eval,
+            file_path=changed_file.path,
+            skip_reason=SkipReason.PROVIDER_INPUT_LIMIT,
+            matches=observed_matches,
+            installation_id=installation_id,
+            active_policy_version=active_policy_version,
+            phase_key=phase_key,
+        )
+    await _emit_examination(
+        file_examination_sink=file_examination_sink,
+        review_id=review_id,
+        is_eval=is_eval,
+        file_path=changed_file.path,
+        parse_status=parse_status_for_event,
+        phase_key=phase_key,
     )
     # Provider failures propagate; the open phase records the interruption.
     response: LLMResponse = await provider.complete(request)
@@ -3712,14 +3711,6 @@ async def _process_one_trace_fetched_file(  # noqa: PLR0913 — orchestration pa
             skip_reason=SkipReason.COST_BUDGET_EXHAUSTED,
         )
 
-    await _emit_examination(
-        file_examination_sink=file_examination_sink,
-        review_id=review_id,
-        is_eval=is_eval,
-        file_path=fetched_file.path,
-        phase_key=None,  # pass 1 is the legacy un-keyed stream by design
-    )
-
     # Mark these scopes as trace expansion rather than PR changes.
     context_summary: tuple[ContextManifestEntry, ...] = (
         _build_context_manifest(
@@ -3743,6 +3734,23 @@ async def _process_one_trace_fetched_file(  # noqa: PLR0913 — orchestration pa
         # Both passes use the pinned schema; refusal and truncation still need parser checks.
         response_schema_json=ANALYZE_RESPONSE_SCHEMA_JSON,
     )
+    if isinstance(provider, ProviderInputLimit) and provider.exceeds_input_limit(request):
+        return await _emit_skip(
+            file_examination_sink=file_examination_sink,
+            review_id=review_id,
+            is_eval=is_eval,
+            file_path=fetched_file.path,
+            phase_key=None,
+            skip_reason=SkipReason.PROVIDER_INPUT_LIMIT,
+        )
+    await _emit_examination(
+        file_examination_sink=file_examination_sink,
+        review_id=review_id,
+        is_eval=is_eval,
+        file_path=fetched_file.path,
+        phase_key=None,  # pass 1 is the legacy un-keyed stream by design
+    )
+
     response: LLMResponse = await provider.complete(request)
 
     cost_decimal = _price_model_response(response)
@@ -3865,6 +3873,5 @@ def _lift_response_rejection(
 
 __all__ = [
     "DEFAULT_REVIEW_BUDGET_TOKENS",
-    "PER_FILE_CAP_FRACTION",
     "analyze",
 ]

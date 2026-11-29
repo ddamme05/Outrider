@@ -20,8 +20,7 @@ class ReviewTier(StrEnum):
 
     DEEP / STANDARD / SKIM are the LLM-produced classifications; SKIP is
     populated by the §6.10 size-cap policy gate (separate spec) when a PR
-    exceeds the agentic-review thresholds (>1000 changed lines OR >30
-    files — both PR-level metrics; §6.10 has no per-file size policy).
+    exceeds its configured file-count or optional changed-line limit.
     Lowercase serialized values match project enum convention.
     """
 

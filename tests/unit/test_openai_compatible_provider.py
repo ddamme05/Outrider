@@ -1468,9 +1468,11 @@ async def test_preflight_ceiling_boundary_exact_passes_one_over_rejects() -> Non
     system = "You are a code reviewer."
     room = 272_000 - OPENAI_FRAMING_TOKEN_ALLOWANCE - len(system.encode("utf-8"))
     at_boundary = _request(model="gpt-5.6-sol", system_prompt=system, user_prompt="x" * room)
+    assert not provider.exceeds_input_limit(at_boundary)
     with _patched_create(return_value=_openai_completion()):
         await provider.complete(at_boundary)  # no raise
     over = _request(model="gpt-5.6-sol", system_prompt=system, user_prompt="x" * (room + 1))
+    assert provider.exceeds_input_limit(over)
     with (
         _patched_create(return_value=_openai_completion()) as mock,
         pytest.raises(LLMInvalidRequestError, match="flat-rate"),

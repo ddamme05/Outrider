@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 from difflib import unified_diff
-from math import ceil
 from typing import Any
 
 import pytest
@@ -18,8 +17,6 @@ from test_analyze_node import (  # noqa: F401 — existing public test harness/f
 )
 
 from outrider.agent.nodes.analyze import (
-    PER_FILE_CAP_FRACTION,
-    _compute_per_file_cap,
     _estimate_tokens,
     _prepare_file_prompt,
     _PreparedFileReview,
@@ -193,8 +190,7 @@ async def test_parent_reference_uses_spare_headroom_without_defunding_primary(
         prepared, file_path=_PATH, pass_index=0, review_context=base_context.text
     ).estimated_tokens
     # Fit the base supplement exactly; optional parent source must use spare headroom.
-    budget = ceil(base_tokens / PER_FILE_CAP_FRACTION)
-    deps.update(total_review_budget_tokens=budget, provider=_StubLLMProvider('{"findings":[]}'))
+    deps.update(max_file_tokens=base_tokens, provider=_StubLLMProvider('{"findings":[]}'))
     baseline = await run_analyze_pass(state, {**deps, "supplemental_context_enabled": False})
     (before,) = deps["provider"].calls
     deps["provider"] = _StubLLMProvider('{"findings":[]}')
@@ -217,4 +213,4 @@ async def test_parent_reference_uses_spare_headroom_without_defunding_primary(
         + _estimate_tokens(after.user_prompt)
         + after.max_tokens
     )
-    assert actual <= _compute_per_file_cap(budget)
+    assert actual <= base_tokens

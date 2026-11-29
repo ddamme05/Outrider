@@ -71,6 +71,7 @@ async def test_optional_helpers_preserve_primary_reviews(
     deps.update(
         provider=recorders._StubLLMProvider('{"findings":[]}'),
         total_review_budget_tokens=budget,
+        max_file_tokens=budget // 4,
         import_path_resolver=COORDINATES_IMPORT_PATH_RESOLVER,
     )
     baseline = await recorders.run_analyze_pass(state, deps)
@@ -102,6 +103,7 @@ async def test_optional_helpers_preserve_primary_reviews(
         {
             **deps,
             "total_review_budget_tokens": analyze_node.DEFAULT_REVIEW_BUDGET_TOKENS,
+            "max_file_tokens": None,
             "called_function_context_enabled": True,
         },
     )

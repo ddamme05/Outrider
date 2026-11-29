@@ -157,7 +157,7 @@ async def test_tight_headroom_preserves_complete_parent_context(deps: dict[str, 
     )
     deps.update(
         provider=_StubLLMProvider('{"findings":[]}'),
-        total_review_budget_tokens=4 * expected.estimated_tokens,
+        max_file_tokens=expected.estimated_tokens,
     )
     result = await run_analyze_pass(state, deps)
     (request,) = deps["provider"].calls

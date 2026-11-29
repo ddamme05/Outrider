@@ -623,6 +623,9 @@ most-used settings:
 | `OUTRIDER_MODEL_STANDARD_ANALYZE_MODEL` | no | `claude-haiku-5-5` | standard-tier analyze model |
 | `OUTRIDER_MODEL_TRACE_MODEL` | no | `claude-haiku-5-5` | rank cross-file trace candidates |
 | `OUTRIDER_MODEL_PATCH_MODEL` | no | `claude-haiku-5-5` | generate suggested patches |
+| `OUTRIDER_INTAKE_MAX_LINES` | no | unset | skip a PR above this changed-line count when set |
+| `OUTRIDER_INTAKE_MAX_FILES` | no | `30` | maximum changed files in a PR |
+| `OUTRIDER_ANALYZE_MAX_FILE_TOKENS` | no | unset | optional limit on a file request, including reserved output |
 | `OUTRIDER_ANALYZE_REVIEW_BUDGET_TOKENS` | no | `200000` | pre-flight per-review token budget |
 | `OUTRIDER_ANALYZE_COMPANION_CONTEXT_ENABLED` | no | `false` | add bounded matching functions from captured Python declaration/implementation siblings using spare context capacity; quality qualification remains limited |
 | `OUTRIDER_MAX_CONCURRENT_REVIEWS` | no | `8` | per-process concurrent-review cap |
@@ -631,6 +634,11 @@ most-used settings:
 | `OUTRIDER_PATCHES_ENABLED` | no | `true` | suggested-fix patches, bounded by `OUTRIDER_MAX_PATCH_SUGGESTIONS_PER_REVIEW` (default 5) |
 | `OUTRIDER_BRIEF_SUMMARY` | no | `false` | skip the final model summary and save the retained finding count and triage risk |
 | `OUTRIDER_ENABLE_DOCS` | no | off | opt-in `/docs` and `/openapi.json`, off in production by default |
+
+Analysis funds deep files first from the available token pools. A large request can
+use funds that would otherwise cover smaller files. The provider still enforces
+its own request limits. When a file exceeds the OpenAI flat-rate input limit,
+the audit records `PROVIDER_INPUT_LIMIT` and analysis continues with other files.
 
 A few configuration details: `.env` values don't interpolate, so if you change
 `POSTGRES_PASSWORD` you must also update the password inside `DATABASE_URL` (the prod compose

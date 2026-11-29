@@ -29,5 +29,6 @@ class AnalyzeConfig(BaseSettings):
     )
 
     review_budget_tokens: int = Field(default=DEFAULT_REVIEW_BUDGET_TOKENS, gt=0)
+    max_file_tokens: int | None = Field(default=None, gt=0)
     max_concurrency: int = Field(default=ANALYZE_MAX_CONCURRENCY, ge=1)
     companion_context_enabled: bool = False

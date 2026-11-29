@@ -400,23 +400,25 @@ def _build_state(*, total_additions: int = 5, total_deletions: int = 2) -> Revie
 
 
 @pytest.mark.asyncio
-async def test_happy_path_returns_command_to_triage() -> None:
+@pytest.mark.parametrize("total_additions", [5, 1618])
+async def test_happy_path_returns_command_to_triage(total_additions: int) -> None:
     """One modified file: phase 1 returns metadata, phase 2 fetches
     base+head content, ChangedFile is constructed, Command(goto='triage')
     returned with new_pr_context."""
-    state = _build_state()
+    state = _build_state(total_additions=total_additions, total_deletions=1)
+    head = "new\n" * total_additions
     files = [
         _StubFileMeta(
             filename="src/example.py",
             status="modified",
-            additions=5,
-            deletions=2,
-            patch="@@ -1 +1 @@\n-old\n+new\n",
+            additions=total_additions,
+            deletions=1,
+            patch=f"@@ -1 +1,{total_additions} @@\n-old\n" + "+new\n" * total_additions,
         ),
     ]
     content = {
         ("src/example.py", "b" * 40): b"old\n",
-        ("src/example.py", "h" * 40): b"new\n",
+        ("src/example.py", "h" * 40): head.encode(),
     }
     gh = _StubGitHub(files_metadata=files, content_by_key=content)
     phase_sink = _RecordingPhaseEventSink()
@@ -444,7 +446,7 @@ async def test_happy_path_returns_command_to_triage() -> None:
     assert cf.path == "src/example.py"
     assert cf.status == "modified"
     assert cf.content_base == "old\n"
-    assert cf.content_head == "new\n"
+    assert cf.content_head == head
 
     # Two phase events emitted (start + end).
     assert len(phase_sink.events) == 2
@@ -466,9 +468,12 @@ async def test_happy_path_returns_command_to_triage() -> None:
 
 
 @pytest.mark.asyncio
-async def test_size_gate_lines_skips_to_end_without_per_file_events() -> None:
+async def test_size_gate_lines_skips_to_end_without_per_file_events(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Total lines > 1000 → status='skipped' written, Command(goto=END),
     no per-file FileExaminationEvent (whole fan-out bypassed)."""
+    monkeypatch.setenv("OUTRIDER_INTAKE_MAX_LINES", "1000")
     state = _build_state(total_additions=600, total_deletions=500)  # 1100 total
     files = [
         _StubFileMeta(filename=f"f{i}.py", status="modified", additions=2, deletions=2)
